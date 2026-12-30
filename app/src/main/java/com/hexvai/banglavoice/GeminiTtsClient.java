@@ -44,6 +44,8 @@ final class GeminiTtsClient {
         final boolean fatal;
         /** Seconds the server asked us to wait, or 0. */
         final int retryAfterSeconds;
+        /** True when another API key might succeed. */
+        boolean keyProblem;
 
         TtsException(String userMessage) {
             this(userMessage, false, 0);
@@ -63,7 +65,41 @@ final class GeminiTtsClient {
         void waiting(int secondsLeft);
     }
 
+    private static volatile int keyIndex;
+
     private GeminiTtsClient() {
+    }
+
+    /**
+     * apiKeys holds one key per line (Settings can save several).
+     * A key that is out of quota or rejected is skipped and the
+     * next one is tried, starting from the last key that worked.
+     */
+    static byte[] generateWav(String apiKeys, String text, String model,
+            String voice, String style,
+            AtomicReference<HttpURLConnection> active) throws TtsException {
+        String[] keys = apiKeys.split("\n");
+        int start = keyIndex;
+        TtsException best = null;
+        for (int i = 0; i < keys.length; i++) {
+            int index = (start + i) % keys.length;
+            try {
+                byte[] wav = requestWav(keys[index].trim(), text, model, voice,
+                        style, active);
+                keyIndex = index;
+                return wav;
+            } catch (TtsException e) {
+                if (!e.keyProblem) {
+                    throw e;
+                }
+                if (best == null || (e.retryAfterSeconds > 0
+                        && (best.retryAfterSeconds == 0
+                        || e.retryAfterSeconds < best.retryAfterSeconds))) {
+                    best = e;
+                }
+            }
+        }
+        throw best;
     }
 
     /**
@@ -100,7 +136,7 @@ final class GeminiTtsClient {
     }
 
     /** Returns WAV bytes for the given Bangla text. Blocking: background thread only. */
-    static byte[] generateWav(String apiKey, String text, String model,
+    private static byte[] requestWav(String apiKey, String text, String model,
             String voice, String style,
             AtomicReference<HttpURLConnection> active) throws TtsException {
         HttpURLConnection connection = null;
@@ -156,14 +192,15 @@ final class GeminiTtsClient {
      * and retried like the unary path; a failure mid-stream is thrown
      * (retrying would repeat audio already heard).
      */
-    static long streamPcmRetrying(String apiKey, String text, String model,
+    static long streamPcmRetrying(String apiKeys, String text, String model,
             String voice, String style,
             AtomicReference<HttpURLConnection> active, RetryJob job,
             ChunkSink sink) throws TtsException {
+        String[] keys = apiKeys.split("\n");
         for (int attempt = 0; ; attempt++) {
             long[] received = {0};
             try {
-                return streamPcm(apiKey, text, model, voice, style, active, pcm -> {
+                return streamWithKeys(keys, text, model, voice, style, active, pcm -> {
                     received[0] += pcm.length;
                     sink.onChunk(pcm);
                 });
@@ -186,6 +223,37 @@ final class GeminiTtsClient {
                 }
             }
         }
+    }
+
+    private static long streamWithKeys(String[] keys, String text, String model,
+            String voice, String style,
+            AtomicReference<HttpURLConnection> active,
+            ChunkSink sink) throws TtsException {
+        int start = keyIndex;
+        TtsException best = null;
+        for (int i = 0; i < keys.length; i++) {
+            int index = (start + i) % keys.length;
+            long[] received = {0};
+            try {
+                long total = streamPcm(keys[index].trim(), text, model, voice,
+                        style, active, pcm -> {
+                            received[0] += pcm.length;
+                            sink.onChunk(pcm);
+                        });
+                keyIndex = index;
+                return total;
+            } catch (TtsException e) {
+                if (!e.keyProblem || received[0] > 0) {
+                    throw e;
+                }
+                if (best == null || (e.retryAfterSeconds > 0
+                        && (best.retryAfterSeconds == 0
+                        || e.retryAfterSeconds < best.retryAfterSeconds))) {
+                    best = e;
+                }
+            }
+        }
+        throw best;
     }
 
     private static long streamPcm(String apiKey, String text, String model,
@@ -374,13 +442,13 @@ final class GeminiTtsClient {
             if (delay.find() && !response.contains("PerDay")) {
                 wait = Integer.parseInt(delay.group(1)) + 1;
             }
-            return new TtsException("Quota finished for this API key. "
-                    + "Wait a while, or use another key in Settings.", true, wait);
+            return keyError("Quota finished for your API keys. "
+                    + "Wait a while, or add another key in Settings.", wait);
         }
         if (code == 401 || code == 403
                 || lower.contains("api key") || lower.contains("api_key")) {
-            return new TtsException("Wrong API key. "
-                    + "Check the key in Settings and save it again.", true, 0);
+            return keyError("Wrong API key. "
+                    + "Delete the keys in Settings and save them again.", 0);
         }
         if (code == 400) {
             return new TtsException("The request was rejected. "
@@ -392,6 +460,12 @@ final class GeminiTtsClient {
         }
         return new TtsException("Voice generation failed (error " + code + ")."
                 + detail(message));
+    }
+
+    private static TtsException keyError(String message, int wait) {
+        TtsException error = new TtsException(message, true, wait);
+        error.keyProblem = true;
+        return error;
     }
 
     private static String detail(String message) {

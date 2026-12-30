@@ -83,8 +83,6 @@ public class MainActivity extends Activity {
     private static final String[] OLD_VOICES = {
             "Kore", "Puck", "Charon", "Fenrir",
             "Sulafat", "Aoede", "Algenib", "Gacrux"};
-    private static final String PREVIEW_TEXT =
-            "\u09a8\u09ae\u09b8\u09cd\u0995\u09be\u09b0, \u098f\u099f\u09be \u0986\u09ae\u09be\u09b0 \u0995\u09a3\u09cd\u09a0\u09b8\u09cd\u09ac\u09b0\u0964 \u0995\u09c7\u09ae\u09a8 \u09b2\u09be\u0997\u099b\u09c7?";
     private static final String[] STYLE_LABELS = {
             "Normal", "Happy", "Sad", "Excited", "Whisper", "Storytelling", "Custom"};
     private static final String[] STYLE_VALUES = {
@@ -135,8 +133,7 @@ public class MainActivity extends Activity {
 
     private Button cancelButton;
     private boolean loading;
-    private StoryAudio storyAudio;
-    private MediaPlayer previewPlayer;
+    private final VoicePreview voicePreview = new VoicePreview(this);
     private PcmPlayer pcmPlayer;
     private boolean streamedAudio;
     private Button bgmButton;
@@ -153,7 +150,6 @@ public class MainActivity extends Activity {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         settingsPrefs = prefs;
         migrateVoiceIndex(prefs);
-        storyAudio = new StoryAudio(getCacheDir());
         themeMode = prefs.getInt(KEY_THEME_MODE, THEME_SYSTEM);
         apiKeyStore = new ApiKeyStore(this);
         dark = resolveDarkMode();
@@ -394,13 +390,23 @@ public class MainActivity extends Activity {
         preview.setMinHeight(dp(48));
         preview.setPadding(dp(14), 0, dp(14), 0);
         preview.setBackground(buttonBackground(colorSurface, colorBorder, 12));
-        preview.setContentDescription("Preview selected voice");
+        preview.setContentDescription(
+                "Voice sample in Bangla, English or Hindi");
         LinearLayout.LayoutParams previewParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, dp(48));
         previewParams.topMargin = dp(8);
         previewParams.leftMargin = dp(8);
         preview.setLayoutParams(previewParams);
-        preview.setOnClickListener(view -> previewVoice());
+        preview.setOnClickListener(view -> {
+            if (loading) {
+                status.setText("Wait for generation to finish.");
+                return;
+            }
+            stopPlayer();
+            stopStreamed();
+            voicePreview.choose(VOICES[selected(KEY_VOICE, VOICES.length)],
+                    MODELS[selected(KEY_MODEL, MODELS.length)]);
+        });
         voiceRow.addView(preview);
         content.addView(voiceRow);
         content.addView(makeSpacer(12));
@@ -493,7 +499,7 @@ public class MainActivity extends Activity {
                 ? settingsPrefs.getString(KEY_CUSTOM_STYLE, "")
                 : STYLE_VALUES[styleIndex];
         stopPlayer();
-        stopPreview();
+        voicePreview.stop();
         stopStreamed();
         playerPanel.setVisibility(View.GONE);
         cancelJob();
@@ -667,9 +673,6 @@ public class MainActivity extends Activity {
     private void cancelJob() {
         job++;
         stopStreamed();
-        if (storyAudio != null) {
-            storyAudio.abort();
-        }
         HttpURLConnection connection = activeRequest.getAndSet(null);
         if (connection != null) {
             new Thread(connection::disconnect).start();
@@ -823,82 +826,6 @@ public class MainActivity extends Activity {
             labels[i] = VOICES[i] + " (" + Voices.gender(VOICES[i]) + ")";
         }
         return labels;
-    }
-
-    /** Plays a short sample in the selected voice (cached, like Story). */
-    private void previewVoice() {
-        String apiKey = apiKeyStore.load();
-        if (loading || apiKey == null) {
-            status.setText(loading ? "Wait for generation to finish."
-                    : "Save your Gemini API key in Settings first.");
-            return;
-        }
-        String voice = VOICES[selected(KEY_VOICE, VOICES.length)];
-        String model = MODELS[selected(KEY_MODEL, MODELS.length)];
-        stopPlayer();
-        stopPreview();
-        cancelJob();
-        int current = job;
-        setLoading(true);
-        status.setText("Loading " + voice + "\u2026");
-        executor.execute(() -> {
-            try {
-                File file = storyAudio.fetch(apiKey, PREVIEW_TEXT, model, voice, "",
-                        new StoryAudio.Job() {
-                            @Override
-                            public boolean cancelled() {
-                                return current != job;
-                            }
-
-                            @Override
-                            public void waiting(int left) {
-                                runOnUiThread(() -> {
-                                    if (current == job) {
-                                        status.setText("Rate limit. Retrying in "
-                                                + left + " s\u2026");
-                                    }
-                                });
-                            }
-                        });
-                runOnUiThread(() -> {
-                    if (current == job) {
-                        setLoading(false);
-                        status.setText("Preview: " + voice);
-                        playPreview(file);
-                    }
-                });
-            } catch (Exception e) {
-                String message = e instanceof GeminiTtsClient.TtsException
-                        ? e.getMessage() : "Could not play the preview.";
-                runOnUiThread(() -> {
-                    if (current == job) {
-                        setLoading(false);
-                        status.setText(message);
-                    }
-                });
-            }
-        });
-    }
-
-    private void playPreview(File file) {
-        stopPreview();
-        previewPlayer = new MediaPlayer();
-        try {
-            previewPlayer.setDataSource(file.getAbsolutePath());
-            previewPlayer.setOnCompletionListener(mp -> stopPreview());
-            previewPlayer.prepare();
-            previewPlayer.start();
-        } catch (Exception e) {
-            stopPreview();
-            status.setText("Could not play the preview.");
-        }
-    }
-
-    private void stopPreview() {
-        if (previewPlayer != null) {
-            previewPlayer.release();
-            previewPlayer = null;
-        }
     }
 
     private int selected(String key, int length) {
@@ -1239,7 +1166,7 @@ public class MainActivity extends Activity {
     protected void onStop() {
         super.onStop();
         settingsPrefs.edit().putString(KEY_DRAFT, input.getText().toString()).apply();
-        stopPreview();
+        voicePreview.stop();
         if (player != null && player.isPlaying()) {
             togglePlay();
         }
@@ -1249,7 +1176,7 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         cancelJob();
         stopPlayer();
-        stopPreview();
+        voicePreview.release();
         executor.shutdownNow();
         super.onDestroy();
     }

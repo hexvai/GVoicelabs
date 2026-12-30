@@ -131,9 +131,9 @@ public class SettingsActivity extends ScreenActivity {
         paste.setOnClickListener(view -> pasteKey());
         save.setOnClickListener(view -> saveKey());
         deleteButton.setOnClickListener(view -> new AlertDialog.Builder(this)
-                .setTitle("Delete API key?")
-                .setMessage("Generating voice will stop working until you "
-                        + "save a key again.")
+                .setTitle("Delete API keys?")
+                .setMessage("All saved keys will be removed. Generating "
+                        + "voice will stop working until you save a key again.")
                 .setPositiveButton("Delete", (dialog, which) -> {
                     apiKeyStore.delete();
                     keyInput.setText("");
@@ -213,7 +213,10 @@ public class SettingsActivity extends ScreenActivity {
         String key = apiKeyStore.load();
         savedLabel.setText(key == null
                 ? "No API key saved yet."
-                : "Saved key: " + ApiKeyStore.mask(key));
+                : "Saved keys: " + key.split("\n").length + "\n"
+                        + java.util.Arrays.stream(key.split("\n"))
+                                .map(ApiKeyStore::mask)
+                                .collect(java.util.stream.Collectors.joining("\n")));
         deleteButton.setEnabled(key != null);
     }
 
@@ -242,7 +245,14 @@ public class SettingsActivity extends ScreenActivity {
             return;
         }
         try {
-            apiKeyStore.save(key);
+            // Each save adds one more key; duplicates are ignored.
+            // Generation rotates to the next key when one runs out.
+            String saved = apiKeyStore.load();
+            if (saved == null) {
+                apiKeyStore.save(key);
+            } else if (!java.util.Arrays.asList(saved.split("\n")).contains(key)) {
+                apiKeyStore.save(saved + "\n" + key);
+            }
             keyInput.setText("");
             message.setText("Saved. It is encrypted with Android Keystore "
                     + "and excluded from backup.");
