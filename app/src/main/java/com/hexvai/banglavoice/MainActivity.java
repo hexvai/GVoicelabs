@@ -24,6 +24,7 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -107,8 +108,8 @@ public class MainActivity extends Activity {
         apiKeyStore = new ApiKeyStore(this);
         dark = resolveDarkMode();
         applyPalette();
-        applySystemBars();
         setContentView(buildUi(savedInstanceState));
+        applySystemBars();
     }
 
     @Override
@@ -239,6 +240,8 @@ public class MainActivity extends Activity {
 
         content.addView(buildTagRow());
 
+        content.addView(buildTagRow());
+
         input = new EditText(this);
         input.setId(INPUT_VIEW_ID);
         input.setHint("এখানে বাংলা লিখুন…");
@@ -347,6 +350,43 @@ public class MainActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
         return root;
+    }
+
+    /** Buttons that insert Gemini vocal tags (kept in English) at the cursor. */
+    private View buildTagRow() {
+        String[] tags = {"<short pause>", "<long pause>", "<laugh>", "<chuckle>",
+                "<sigh>", "<gasp>", "<breath>"};
+        LinearLayout row = new LinearLayout(this);
+        for (String tag : tags) {
+            Button button = new Button(this);
+            button.setText(tag.substring(1, tag.length() - 1));
+            button.setAllCaps(false);
+            button.setTextSize(13);
+            button.setTextColor(colorText);
+            button.setMinWidth(0);
+            button.setMinimumWidth(0);
+            button.setPadding(dp(14), 0, dp(14), 0);
+            button.setBackground(rounded(colorSurface, colorBorder, 10));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, dp(44));
+            params.rightMargin = dp(8);
+            row.addView(button, params);
+            button.setOnClickListener(view -> insertTag(tag));
+        }
+        HorizontalScrollView scroller = new HorizontalScrollView(this);
+        scroller.setHorizontalScrollBarEnabled(false);
+        scroller.addView(row);
+        LinearLayout.LayoutParams params = wrapParams();
+        params.topMargin = dp(8);
+        scroller.setLayoutParams(params);
+        return scroller;
+    }
+
+    private void insertTag(String tag) {
+        int start = Math.max(0, Math.min(input.getSelectionStart(), input.getSelectionEnd()));
+        int end = Math.max(0, Math.max(input.getSelectionStart(), input.getSelectionEnd()));
+        input.getText().replace(start, end, " " + tag + " ");
+        input.requestFocus();
     }
 
     private View buildThemeRow() {
