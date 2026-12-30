@@ -51,16 +51,25 @@ abstract class ScreenActivity extends Activity {
         colorBorder = Color.parseColor(dark ? "#2A3038" : "#DDE2E8");
         getWindow().setStatusBarColor(colorBackground);
         getWindow().setNavigationBarColor(colorBackground);
+        // System-bar appearance is applied in buildScreen(), after
+        // setContentView(): getInsetsController() needs the DecorView,
+        // which does not exist yet here and crashes on launch.
+    }
+
+    private void applySystemBars() {
+        if (dark) {
+            return;
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             WindowInsetsController controller = getWindow().getInsetsController();
-            if (controller != null && !dark) {
+            if (controller != null) {
                 controller.setSystemBarsAppearance(
                         WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
                                 | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
                         WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
                                 | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
             }
-        } else if (!dark) {
+        } else {
             getWindow().getDecorView().setSystemUiVisibility(
                     View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
                             | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
@@ -135,6 +144,7 @@ abstract class ScreenActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(root);
+        applySystemBars();
         return content;
     }
 
