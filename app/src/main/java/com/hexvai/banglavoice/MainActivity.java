@@ -23,6 +23,7 @@ import android.view.WindowInsetsController;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -70,6 +71,10 @@ public class MainActivity extends Activity {
             "Flash (best quality)", "Flash-Lite (faster)"};
     private static final String[] MODELS = {
             "gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"};
+
+    private static final String[] TAGS = {
+            "<short pause>", "<long pause>", "<laugh>", "<chuckle>",
+            "<sigh>", "<gasp>", "<breath>"};
 
     private SharedPreferences settingsPrefs;
     private int themeMode;
@@ -231,6 +236,8 @@ public class MainActivity extends Activity {
 
         content.addView(makeSpacer(24));
         content.addView(makeLabel("Text"));
+
+        content.addView(buildTagRow());
 
         input = new EditText(this);
         input.setId(INPUT_VIEW_ID);
@@ -432,6 +439,53 @@ public class MainActivity extends Activity {
                 });
             }
         });
+    }
+
+    private View buildTagRow() {
+        LinearLayout row = new LinearLayout(this);
+        for (String tag : TAGS) {
+            Button button = new Button(this);
+            button.setText(tag.substring(1, tag.length() - 1));
+            button.setAllCaps(false);
+            button.setTextSize(13);
+            button.setTextColor(colorText);
+            button.setMinWidth(0);
+            button.setMinimumWidth(0);
+            button.setPadding(dp(12), 0, dp(12), 0);
+            button.setBackground(rounded(colorSurface, colorBorder, 10));
+            button.setContentDescription("Insert " + button.getText());
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, dp(48));
+            params.rightMargin = dp(8);
+            row.addView(button, params);
+            button.setOnClickListener(view -> insertTag(tag));
+        }
+        HorizontalScrollView scroller = new HorizontalScrollView(this);
+        scroller.setHorizontalScrollBarEnabled(false);
+        scroller.addView(row);
+        LinearLayout.LayoutParams scrollerParams = wrapParams();
+        scrollerParams.topMargin = dp(8);
+        scroller.setLayoutParams(scrollerParams);
+        return scroller;
+    }
+
+    /** Inserts the tag at the cursor, replacing any selection. */
+    private void insertTag(String tag) {
+        Editable text = input.getText();
+        int a = input.getSelectionStart();
+        int b = input.getSelectionEnd();
+        int start = a < 0 ? text.length() : Math.min(a, b);
+        int end = a < 0 ? text.length() : Math.max(a, b);
+        String insert = tag;
+        if (start > 0 && !Character.isWhitespace(text.charAt(start - 1))) {
+            insert = " " + insert;
+        }
+        if (end >= text.length() || !Character.isWhitespace(text.charAt(end))) {
+            insert = insert + " ";
+        }
+        text.replace(start, end, insert);
+        input.setSelection(start + insert.length());
+        input.requestFocus();
     }
 
     private int selected(String key, int length) {
