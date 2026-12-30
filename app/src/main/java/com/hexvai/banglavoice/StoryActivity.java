@@ -84,6 +84,7 @@ public class StoryActivity extends Activity {
     private final Map<String, String[]> castMap = new LinkedHashMap<>();
     private final Map<Integer, String> failures = new java.util.HashMap<>();
     private int[] starts;
+    private int[] ends;
 
     private MediaPlayer player;
     private MediaPlayer preview;
@@ -237,6 +238,8 @@ public class StoryActivity extends Activity {
         playerPanel.addView(row(playButton, button("Stop", view -> stopPlayback())), spaced(8));
         playerPanel.addView(row(button("Save", view -> save()),
                 button("Share", view -> share())), spaced(8));
+        playerPanel.addView(row(button("Save SRT", view -> exportSrt(false)),
+                button("Share SRT", view -> exportSrt(true))), spaced(8));
         content.addView(playerPanel, spaced(8));
 
         content.addView(label("Audio Timeline (tap a line for options)", 16, textColor),
@@ -259,6 +262,7 @@ public class StoryActivity extends Activity {
         releasePlayer();
         lines = new ArrayList<>();
         starts = null;
+        ends = null;
         failures.clear();
         playerPanel.setVisibility(View.GONE);
         cast.removeAllViews();
@@ -346,6 +350,7 @@ public class StoryActivity extends Activity {
         remember(name);
         releasePlayer();
         starts = null;
+        ends = null;
         failures.clear();
         playerPanel.setVisibility(View.GONE);
         showCast();
@@ -472,6 +477,7 @@ public class StoryActivity extends Activity {
         releasePlayer();
         playerPanel.setVisibility(View.GONE);
         starts = null;
+        ends = null;
         failures.clear();
         String model = model();
         int gapIndex = prefs.getInt("story_gap", 2);
@@ -535,7 +541,7 @@ public class StoryActivity extends Activity {
                 complete = story.get(i).text.isEmpty()
                         || audio.isCached(story.get(i), model, voices.get(i));
             }
-            int[] offsets = null;
+            int[][] offsets = null;
             String message = stopped != null ? stopped
                     : !failed.isEmpty() ? failed.size() + " dialogue(s) failed."
                     : "Dialogue ready.";
@@ -549,11 +555,12 @@ public class StoryActivity extends Activity {
             } else if (!failed.isEmpty()) {
                 message += " Tap Generate Story Audio to retry only what is missing.";
             }
-            int[] result = offsets;
+            int[][] result = offsets;
             String text = message;
             post(current, () -> {
                 setBusy(false);
-                starts = result;
+                starts = result == null ? null : result[0];
+                ends = result == null ? null : result[1];
                 failures.putAll(failed);
                 status.setText(text);
                 showTimeline();
@@ -759,11 +766,16 @@ public class StoryActivity extends Activity {
                     REQUEST_SAVE);
             return;
         }
-        executor.execute(() -> {
-            String name = AudioSaver.save(this, storyFile());
-            runOnUiThread(() -> status.setText(name != null
-                    ? "Saved to Music/BanglaVoice/" + name : "Could not save."));
-        });
+        choose("Save format", new String[] {
+                "M4A (small, about 0.5 MB per minute)",
+                "WAV (original, about 2.9 MB per minute)"}, which ->
+                executor.execute(() -> {
+                    String name = which == 0
+                            ? AudioSaver.saveM4a(this, storyFile())
+                            : AudioSaver.save(this, storyFile());
+                    runOnUiThread(() -> status.setText(name != null
+                            ? "Saved to Music/BanglaVoice/" + name : "Could not save."));
+                }));
     }
 
     @Override
@@ -773,6 +785,35 @@ public class StoryActivity extends Activity {
                 && results[0] == PackageManager.PERMISSION_GRANTED) {
             save();
         }
+    }
+
+    /** SRT from the merged timings; asks whether to include speaker names. */
+    private void exportSrt(boolean share) {
+        if (starts == null || lines.isEmpty()) {
+            status.setText("Generate the story first, then export SRT.");
+            return;
+        }
+        List<StoryParser.Line> story = new ArrayList<>(lines);
+        int[] lineStarts = starts;
+        int[] lineEnds = ends;
+        choose("SRT subtitles", new String[] {"With speaker names", "Dialogue only"},
+                which -> {
+                    String srt = SrtExport.build(story, lineStarts, lineEnds, which == 0);
+                    if (share) {
+                        Intent send = new Intent(Intent.ACTION_SEND);
+                        send.setType("text/plain");
+                        send.putExtra(Intent.EXTRA_SUBJECT, "Bolo story subtitles");
+                        send.putExtra(Intent.EXTRA_TEXT, srt);
+                        startActivity(Intent.createChooser(send, "Share SRT"));
+                    } else {
+                        executor.execute(() -> {
+                            String name = AudioSaver.saveSrt(this, srt);
+                            runOnUiThread(() -> status.setText(name != null
+                                    ? "Saved to Download/BanglaVoice/" + name
+                                    : "Could not save the SRT."));
+                        });
+                    }
+                });
     }
 
     private void share() {
@@ -842,6 +883,7 @@ public class StoryActivity extends Activity {
             cancel();
             releasePlayer();
             starts = null;
+        ends = null;
             failures.clear();
             playerPanel.setVisibility(View.GONE);
             showTimeline();

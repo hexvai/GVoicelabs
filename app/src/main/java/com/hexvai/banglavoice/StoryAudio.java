@@ -91,11 +91,14 @@ final class StoryAudio {
 
     /**
      * Joins cached dialogue into one WAV. All lines must be cached.
-     * Returns the start time of each line in milliseconds.
+     * Returns {starts, ends}: each line's start and speech-end time in
+     * milliseconds (ends exclude the trailing pause), for the timeline
+     * and SRT export.
      */
-    int[] merge(List<StoryParser.Line> lines, List<String> voices, String model,
+    int[][] merge(List<StoryParser.Line> lines, List<String> voices, String model,
             int gapMs, File target) throws IOException {
         int[] starts = new int[lines.size()];
+        int[] ends = new int[lines.size()];
         File raw = new File(folder, "merge.pcm");
         long bytes = 0;
         try (OutputStream out = new BufferedOutputStream(new FileOutputStream(raw))) {
@@ -115,12 +118,13 @@ final class StoryAudio {
                     out.write(pcm);
                     bytes += pcm.length;
                 }
+                ends[i] = (int) (bytes / Wav.BYTES_PER_MS);
                 Wav.silence(out, line.pauseAfterMs);
                 bytes += (long) line.pauseAfterMs * Wav.BYTES_PER_MS;
             }
         }
         Wav.wrap(raw, target);
         raw.delete();
-        return starts;
+        return new int[][] {starts, ends};
     }
 }

@@ -229,13 +229,23 @@ public class HistoryActivity extends ScreenActivity {
                     REQUEST_DOWNLOAD);
             return;
         }
-        status.setText("Downloading…");
-        new Thread(() -> {
-            String saved = AudioSaver.save(this, audio);
-            runOnUiThread(() -> status.setText(saved != null
-                    ? "Downloaded to Music/BanglaVoice/" + saved
-                    : "Could not download. Check free storage and try again."));
-        }).start();
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Download format")
+                .setItems(new String[] {
+                        "M4A (small, about 0.5 MB per minute)",
+                        "WAV (original, about 2.9 MB per minute)"},
+                        (dialog, which) -> {
+                            status.setText("Downloading\u2026");
+                            new Thread(() -> {
+                                String saved = which == 0
+                                        ? AudioSaver.saveM4a(this, audio)
+                                        : AudioSaver.save(this, audio);
+                                runOnUiThread(() -> status.setText(saved != null
+                                        ? "Downloaded to Music/BanglaVoice/" + saved
+                                        : "Could not download. Check free storage and try again."));
+                            }).start();
+                        })
+                .show();
     }
 
     @Override

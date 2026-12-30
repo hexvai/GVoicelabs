@@ -1016,12 +1016,20 @@ public class MainActivity extends Activity {
                     REQUEST_SAVE);
             return;
         }
-        executor.execute(() -> {
-            String name = AudioSaver.save(this, audioFile());
-            runOnUiThread(() -> status.setText(name != null
-                    ? "Downloaded to Music/BanglaVoice/" + name
-                    : "Could not download. Check free storage and try again."));
-        });
+        new AlertDialog.Builder(this, dialogTheme())
+                .setTitle("Download format")
+                .setItems(new String[] {
+                        "M4A (small, about 0.5 MB per minute)",
+                        "WAV (original, about 2.9 MB per minute)"},
+                        (dialog, which) -> executor.execute(() -> {
+                            String name = which == 0
+                                    ? AudioSaver.saveM4a(this, audioFile())
+                                    : AudioSaver.save(this, audioFile());
+                            runOnUiThread(() -> status.setText(name != null
+                                    ? "Downloaded to Music/BanglaVoice/" + name
+                                    : "Could not download. Check free storage and try again."));
+                        }))
+                .show();
     }
 
     @Override
