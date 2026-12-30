@@ -49,6 +49,15 @@ import android.widget.TextView;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.List;
+import java.util.Collections;
+import java.util.Arrays;
+import java.util.ArrayList;
+import java.nio.charset.StandardCharsets;
+import java.net.HttpURLConnection;
+import java.io.InputStreamReader;
+import java.io.BufferedReader;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -127,6 +136,12 @@ public class MainActivity extends Activity {
             }
         }
     };
+    private static final String KEY_DRAFT = "draft_text";
+
+    private Button cancelButton;
+    private FrameLayout.LayoutParams contentParams;
+    private volatile int job;
+    private final AtomicReference<HttpURLConnection> activeRequest = new AtomicReference<>();
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
     @Override
@@ -224,7 +239,7 @@ public class MainActivity extends Activity {
         // Keep a readable column width on tablets and in landscape.
         int screenWidth = getResources().getDisplayMetrics().widthPixels;
         int contentWidth = Math.min(screenWidth, dp(720));
-        FrameLayout.LayoutParams contentParams =
+        contentParams =
                 new FrameLayout.LayoutParams(contentWidth,
                         FrameLayout.LayoutParams.WRAP_CONTENT);
         contentParams.gravity = Gravity.CENTER_HORIZONTAL;
@@ -290,8 +305,10 @@ public class MainActivity extends Activity {
         input.setPadding(dp(16), dp(14), dp(16), dp(14));
         input.setBackground(rounded(colorSurface, colorBorder, 14));
         input.setContentDescription("Bangla text input");
-        if (savedInstanceState != null) {
-            String restored = savedInstanceState.getString(STATE_TEXT, "");
+        {
+            String restored = savedInstanceState != null
+                    ? savedInstanceState.getString(STATE_TEXT, "")
+                    : settingsPrefs.getString(KEY_DRAFT, "");
             input.setText(restored);
             input.setSelection(restored.length());
         }
@@ -361,6 +378,15 @@ public class MainActivity extends Activity {
         progress.setLayoutParams(progressParams);
         content.addView(progress);
 
+        cancelButton = makeOutlineButton("Cancel");
+        cancelButton.setVisibility(View.GONE);
+        cancelButton.setOnClickListener(view -> {
+            cancelJob();
+            setLoading(false);
+            status.setText("Cancelled. Tap Generate voice to continue.");
+        });
+        content.addView(cancelButton);
+
         playerPanel = buildPlayerPanel();
         content.addView(playerPanel);
 
@@ -370,6 +396,10 @@ public class MainActivity extends Activity {
         statusParams.topMargin = dp(14);
         status.setLayoutParams(statusParams);
         content.addView(status);
+
+        Button history = makeOutlineButton("History");
+        history.setOnClickListener(view -> showHistory());
+        content.addView(history);
 
         TextView footer = makeText(
                 "No API key is stored in the code or repository.",
@@ -454,32 +484,194 @@ public class MainActivity extends Activity {
                 : STYLE_VALUES[styleIndex];
         stopPlayer();
         playerPanel.setVisibility(View.GONE);
+        cancelJob();
+        int current = job;
         setLoading(true);
         status.setText("Generating voice…");
-        executor.execute(() -> {
-            try {
-                byte[] wav = GeminiTtsClient.generateWav(apiKey, text,
-                        model, voice, style);
-                File file = audioFile();
-                try (FileOutputStream out = new FileOutputStream(file)) {
-                    out.write(wav);
+        List<String> parts = LongText.split(text);
+        // Same text and settings give the same names, so finished parts are reused.
+        String key = Integer.toHexString((model + voice + style + text).hashCode());
+        executor.execute(() -> generate(current, key, parts, apiKey, model, voice, style, text));
+    }
+
+    private void generate(int current, String key, List<String> parts, String apiKey,
+            String model, String voice, String style, String text) {
+        File folder = new File(getCacheDir(), "parts");
+        List<File> files = new ArrayList<>();
+        int number = 0;
+        try {
+            folder.mkdirs();
+            for (String part : parts) {
+                number++;
+                if (current != job) {
+                    return;
                 }
-                runOnUiThread(() -> {
+                File file = new File(folder, key + "_" + number + ".wav");
+                if (!file.exists()) {
+                    String progressText = "Generating part " + number + " of " + parts.size() + "…";
+                    runOnUiThread(() -> {
+                        if (current == job) {
+                            status.setText(progressText);
+                        }
+                    });
+                    byte[] wav = GeminiTtsClient.generateWav(apiKey, part, model, voice,
+                            style, activeRequest);
+                    File temp = new File(folder, "temp");
+                    try (FileOutputStream out = new FileOutputStream(temp)) {
+                        out.write(wav);
+                    }
+                    if (!temp.renameTo(file)) {
+                        throw new IOException("Could not store part");
+                    }
+                }
+                files.add(file);
+            }
+            if (current != job) {
+                return;
+            }
+            LongText.join(files, audioFile());
+            boolean kept = addToHistory(text);
+            for (File file : files) {
+                file.delete();
+            }
+            runOnUiThread(() -> {
+                if (current == job) {
                     setLoading(false);
                     loadAudio(true);
-                });
-            } catch (GeminiTtsClient.TtsException e) {
-                runOnUiThread(() -> {
+                    if (!kept) {
+                        status.setText("Voice ready, but history could not be saved.");
+                    }
+                }
+            });
+        } catch (Exception e) {
+            String reason = e instanceof GeminiTtsClient.TtsException
+                    ? e.getMessage() : "Could not create the audio.";
+            String message = parts.size() > 1
+                    ? "Part " + number + " of " + parts.size() + " failed. " + reason
+                            + " Tap Generate voice to retry from this part."
+                    : reason;
+            runOnUiThread(() -> {
+                if (current == job) {
                     setLoading(false);
-                    status.setText(e.getMessage());
-                });
-            } catch (Exception e) {
-                runOnUiThread(() -> {
-                    setLoading(false);
-                    status.setText("Could not play the voice. Please try again.");
-                });
+                    status.setText(message);
+                }
+            });
+        }
+    }
+
+    /** Stops the running job, if any. Finished parts stay for a retry. */
+    private void cancelJob() {
+        job++;
+        HttpURLConnection connection = activeRequest.getAndSet(null);
+        if (connection != null) {
+            new Thread(connection::disconnect).start();
+        }
+    }
+
+    private File historyFolder() {
+        File folder = new File(getFilesDir(), "history");
+        folder.mkdirs();
+        return folder;
+    }
+
+    private boolean addToHistory(String text) {
+        String id = String.valueOf(System.currentTimeMillis());
+        try (InputStream in = new FileInputStream(audioFile());
+             OutputStream audio = new FileOutputStream(new File(historyFolder(), id + ".wav"));
+             OutputStream note = new FileOutputStream(new File(historyFolder(), id + ".txt"))) {
+            byte[] chunk = new byte[8192];
+            int read;
+            while ((read = in.read(chunk)) != -1) {
+                audio.write(chunk, 0, read);
             }
-        });
+            note.write(text.getBytes(StandardCharsets.UTF_8));
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private void showHistory() {
+        String[] names = historyFolder().list((folder, name) -> name.endsWith(".wav"));
+        if (names == null || names.length == 0) {
+            status.setText("No history yet.");
+            return;
+        }
+        Arrays.sort(names, Collections.reverseOrder());
+        String[] labels = new String[names.length];
+        for (int i = 0; i < names.length; i++) {
+            String id = names[i].replace(".wav", "");
+            String text = "";
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                    new FileInputStream(new File(historyFolder(), id + ".txt")),
+                    StandardCharsets.UTF_8))) {
+                String line = reader.readLine();
+                text = line == null ? "" : line;
+            } catch (IOException ignored) {
+                // The audio is still usable without its text.
+            }
+            if (text.length() > 40) {
+                text = text.substring(0, 40) + "…";
+            }
+            labels[i] = new SimpleDateFormat("dd MMM, HH:mm", Locale.US)
+                    .format(new Date(Long.parseLong(id))) + "\n" + text;
+        }
+        new AlertDialog.Builder(this, dialogTheme())
+                .setTitle("History")
+                .setItems(labels, (dialog, which) -> showHistoryItem(names[which], labels[which]))
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private void showHistoryItem(String name, String label) {
+        File audio = new File(historyFolder(), name);
+        new AlertDialog.Builder(this, dialogTheme())
+                .setMessage(label)
+                .setPositiveButton("Play", (dialog, which) -> replay(audio))
+                .setNegativeButton("Delete", (dialog, which) -> {
+                    audio.delete();
+                    new File(historyFolder(), name.replace(".wav", ".txt")).delete();
+                    showHistory();
+                })
+                .setNeutralButton("Cancel", null)
+                .show();
+    }
+
+    private void replay(File source) {
+        cancelJob();
+        setLoading(false);
+        stopPlayer();
+        try {
+            LongText.join(Collections.singletonList(source), audioFile());
+            loadAudio(true);
+        } catch (IOException e) {
+            status.setText("Could not open this recording.");
+        }
+    }
+
+    private Button makeOutlineButton(String label) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextSize(14);
+        button.setTextColor(colorText);
+        button.setBackground(rounded(colorSurface, colorBorder, 12));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
+        params.topMargin = dp(12);
+        button.setLayoutParams(params);
+        return button;
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        if (themeMode == THEME_SYSTEM && resolveDarkMode() != dark) {
+            recreate();
+            return;
+        }
+        contentParams.width = Math.min(dp(config.screenWidthDp), dp(720));
+        findViewById(android.R.id.content).requestLayout();
     }
 
     private View buildTagRow() {
@@ -588,6 +780,7 @@ public class MainActivity extends Activity {
 
     private void setLoading(boolean loading) {
         progress.setVisibility(loading ? View.VISIBLE : View.GONE);
+        cancelButton.setVisibility(loading ? View.VISIBLE : View.GONE);
         generateButton.setEnabled(!loading);
         generateButton.setText(loading ? "Generating…" : "Generate voice");
     }
@@ -811,6 +1004,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
+        settingsPrefs.edit().putString(KEY_DRAFT, input.getText().toString()).apply();
         if (player != null && player.isPlaying()) {
             togglePlay();
         }
@@ -818,6 +1012,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        cancelJob();
         stopPlayer();
         executor.shutdownNow();
         super.onDestroy();
@@ -887,7 +1082,10 @@ public class MainActivity extends Activity {
         message.setLayoutParams(messageParams);
         layout.addView(message);
 
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        keyInput.setTextColor(colorText);
+        keyInput.setHintTextColor(colorMuted);
+
+        AlertDialog dialog = new AlertDialog.Builder(this, dialogTheme())
                 .setTitle("Settings")
                 .setView(layout)
                 .create();
@@ -970,6 +1168,8 @@ public class MainActivity extends Activity {
         button.setAllCaps(false);
         button.setTextSize(14);
         button.setMinHeight(dp(48));
+        button.setTextColor(colorText);
+        button.setBackground(rounded(colorSurface, colorBorder, 12));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 0, dp(48), 1f);
         if (!first) {

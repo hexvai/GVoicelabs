@@ -14,6 +14,7 @@ import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Minimal Gemini text-to-speech client (framework classes only).
@@ -47,10 +48,12 @@ final class GeminiTtsClient {
 
     /** Returns WAV bytes for the given Bangla text. Blocking: background thread only. */
     static byte[] generateWav(String apiKey, String text, String model,
-            String voice, String style) throws TtsException {
+            String voice, String style,
+            AtomicReference<HttpURLConnection> active) throws TtsException {
         HttpURLConnection connection = null;
         try {
             connection = (HttpURLConnection) new URL(BASE_URL + model + ":generateContent").openConnection();
+            active.set(connection); // Lets Cancel abort the request.
             connection.setRequestMethod("POST");
             connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
             connection.setReadTimeout(READ_TIMEOUT_MS);

@@ -14,13 +14,17 @@ Bolo is a Bangla text-to-speech Android app (`com.hexvai.banglavoice`).
    (not the zip file itself), keeping the folder structure.
 3. Open the repository's **Actions** tab.
 4. Select **Android APK**, then **Run workflow**.
-5. When the run finishes, download the **Bolo-debug-apk**
-   artifact, unzip it, and install `app-debug.apk`.
+5. When the run finishes, download the **Bolo-release-apk**
+   artifact, unzip it, and install `app-release.apk`.
 
 Pushing to `main` also builds the APK automatically.
 
-This Phase 1 build is a debug-signed APK for testing. Release signing
-is added in a later phase.
+## Release signing
+
+The workflow signs with the key held in the repository secrets
+`KEYSTORE_BASE64` and `KEYSTORE_PASSWORD` (key alias `bolo`). Keep a
+private backup of the key: without it, updates cannot install over
+the old app.
 
 ## API key
 
