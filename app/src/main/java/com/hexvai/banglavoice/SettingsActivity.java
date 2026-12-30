@@ -3,6 +3,7 @@ package com.hexvai.banglavoice;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -94,7 +95,7 @@ public class SettingsActivity extends ScreenActivity {
 
         content.addView(spacer(24));
         content.addView(label("App updates", 13, colorMuted, true));
-        Button releases = accentButton("Open APK release page");
+        Button releases = outlineButton("Open APK release page");
         releases.setLayoutParams(topParams(8));
         releases.setOnClickListener(view -> startActivity(new Intent(
                 Intent.ACTION_VIEW,
@@ -109,12 +110,18 @@ public class SettingsActivity extends ScreenActivity {
 
         paste.setOnClickListener(view -> pasteKey());
         save.setOnClickListener(view -> saveKey());
-        deleteButton.setOnClickListener(view -> {
-            apiKeyStore.delete();
-            keyInput.setText("");
-            message.setText("API key deleted from this device.");
-            refresh();
-        });
+        deleteButton.setOnClickListener(view -> new AlertDialog.Builder(this)
+                .setTitle("Delete API key?")
+                .setMessage("Generating voice will stop working until you "
+                        + "save a key again.")
+                .setPositiveButton("Delete", (dialog, which) -> {
+                    apiKeyStore.delete();
+                    keyInput.setText("");
+                    message.setText("API key deleted from this device.");
+                    refresh();
+                })
+                .setNegativeButton("Cancel", null)
+                .show());
         refresh();
     }
 

@@ -2,10 +2,12 @@ package com.hexvai.banglavoice;
 
 import android.app.Activity;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.Gravity;
@@ -112,9 +114,9 @@ abstract class ScreenActivity extends Activity {
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        Button back = outlineButton("← Back");
+        Button back = outlineButton("Back");
         back.setLayoutParams(new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, dp(44)));
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(48)));
         back.setOnClickListener(view -> finish());
         header.addView(back);
         TextView heading = label(title, 24, colorText, true);
@@ -166,14 +168,14 @@ abstract class ScreenActivity extends Activity {
         button.setTextColor(colorText);
         button.setMinHeight(dp(48));
         button.setPadding(dp(16), 0, dp(16), 0);
-        button.setBackground(rounded(colorSurface, colorBorder, 12));
+        button.setBackground(buttonBackground(colorSurface, colorBorder, 12));
         return button;
     }
 
     protected Button accentButton(String text) {
         Button button = outlineButton(text);
         button.setTextColor(Color.WHITE);
-        button.setBackground(rounded(colorAccent, colorAccent, 12));
+        button.setBackground(buttonBackground(colorAccent, colorAccent, 12));
         return button;
     }
 
@@ -206,6 +208,18 @@ abstract class ScreenActivity extends Activity {
         LinearLayout.LayoutParams params = wrapParams();
         params.topMargin = dp(topDp);
         return params;
+    }
+
+    /** Button background with a pressed-state ripple; cards keep rounded(). */
+    protected RippleDrawable buttonBackground(int fillColor, int strokeColor,
+            int radiusDp) {
+        int ripple = fillColor == colorAccent
+                ? Color.argb(70, 255, 255, 255)
+                : Color.argb(45, Color.red(colorAccent), Color.green(colorAccent),
+                        Color.blue(colorAccent));
+        return new RippleDrawable(ColorStateList.valueOf(ripple),
+                rounded(fillColor, strokeColor, radiusDp),
+                rounded(Color.WHITE, Color.WHITE, radiusDp));
     }
 
     protected GradientDrawable rounded(int fillColor, int strokeColor, int radiusDp) {

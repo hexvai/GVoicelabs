@@ -14,10 +14,12 @@ import android.Manifest;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.media.MediaPlayer;
 import android.os.Build;
 import android.os.Bundle;
@@ -269,7 +271,7 @@ public class MainActivity extends Activity {
         history.setOnClickListener(view ->
                 startActivity(new Intent(this, HistoryActivity.class)));
         header.addView(history);
-        Button settings = makeHeaderButton("Settings", true);
+        Button settings = makeHeaderButton("Settings", false);
         settings.setOnClickListener(view ->
                 startActivity(new Intent(this, SettingsActivity.class)));
         header.addView(settings);
@@ -354,7 +356,7 @@ public class MainActivity extends Activity {
         generate.setTextSize(16);
         generate.setTextColor(Color.WHITE);
         generate.setMinHeight(dp(52));
-        generate.setBackground(rounded(colorAccent, colorAccent, 14));
+        generate.setBackground(buttonBackground(colorAccent, colorAccent, 14));
         LinearLayout.LayoutParams generateParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
         generateParams.topMargin = dp(16);
@@ -538,13 +540,13 @@ public class MainActivity extends Activity {
         button.setAllCaps(false);
         button.setTextSize(14);
         button.setTextColor(accent ? Color.WHITE : colorText);
-        button.setMinHeight(dp(44));
+        button.setMinHeight(dp(48));
         button.setPadding(dp(14), 0, dp(14), 0);
-        button.setBackground(rounded(
+        button.setBackground(buttonBackground(
                 accent ? colorAccent : colorSurface,
                 accent ? colorAccent : colorBorder, 12));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, dp(44));
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(48));
         params.leftMargin = dp(8);
         button.setLayoutParams(params);
         return button;
@@ -567,7 +569,7 @@ public class MainActivity extends Activity {
         button.setAllCaps(false);
         button.setTextSize(14);
         button.setTextColor(colorText);
-        button.setBackground(rounded(colorSurface, colorBorder, 12));
+        button.setBackground(buttonBackground(colorSurface, colorBorder, 12));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
         params.topMargin = dp(12);
@@ -597,7 +599,7 @@ public class MainActivity extends Activity {
             button.setMinWidth(0);
             button.setMinimumWidth(0);
             button.setPadding(dp(12), 0, dp(12), 0);
-            button.setBackground(rounded(colorSurface, colorBorder, 10));
+            button.setBackground(buttonBackground(colorSurface, colorBorder, 10));
             button.setContentDescription("Insert " + button.getText());
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, dp(48));
@@ -645,7 +647,7 @@ public class MainActivity extends Activity {
         button.setTextColor(colorText);
         button.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         button.setPadding(dp(16), 0, dp(16), 0);
-        button.setBackground(rounded(colorSurface, colorBorder, 12));
+        button.setBackground(buttonBackground(colorSurface, colorBorder, 12));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
         params.topMargin = dp(8);
@@ -741,9 +743,11 @@ public class MainActivity extends Activity {
         Button share = makeDialogButton("Share", false);
         for (Button button : new Button[] {playButton, save, share}) {
             button.setTextColor(colorText);
-            button.setBackground(rounded(colorSurface, colorBorder, 12));
+            button.setBackground(buttonBackground(colorSurface, colorBorder, 12));
             row.addView(button);
         }
+        playButton.setTextColor(Color.WHITE);
+        playButton.setBackground(buttonBackground(colorAccent, colorAccent, 12));
         playButton.setOnClickListener(view -> togglePlay());
         save.setOnClickListener(view -> onSaveClicked());
         share.setOnClickListener(view -> shareAudio());
@@ -884,7 +888,7 @@ public class MainActivity extends Activity {
         button.setTextSize(14);
         button.setMinHeight(dp(48));
         button.setTextColor(colorText);
-        button.setBackground(rounded(colorSurface, colorBorder, 12));
+        button.setBackground(buttonBackground(colorSurface, colorBorder, 12));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 0, dp(48), 1f);
         if (!first) {
@@ -926,6 +930,18 @@ public class MainActivity extends Activity {
         return new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
+    }
+
+    /** Button background with a pressed-state ripple; cards keep rounded(). */
+    private RippleDrawable buttonBackground(int fillColor, int strokeColor,
+            int radiusDp) {
+        int ripple = fillColor == colorAccent
+                ? Color.argb(70, 255, 255, 255)
+                : Color.argb(45, Color.red(colorAccent), Color.green(colorAccent),
+                        Color.blue(colorAccent));
+        return new RippleDrawable(ColorStateList.valueOf(ripple),
+                rounded(fillColor, strokeColor, radiusDp),
+                rounded(Color.WHITE, Color.WHITE, radiusDp));
     }
 
     private GradientDrawable rounded(int fillColor, int strokeColor, int radiusDp) {
