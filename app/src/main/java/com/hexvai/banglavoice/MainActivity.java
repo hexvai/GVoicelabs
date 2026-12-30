@@ -1,6 +1,23 @@
 package com.hexvai.banglavoice;
 
 import android.app.Activity;
+import java.util.Date;
+import java.text.SimpleDateFormat;
+import java.io.OutputStream;
+import java.io.InputStream;
+import java.io.IOException;
+import java.io.FileInputStream;
+import android.widget.SeekBar;
+import android.provider.MediaStore;
+import android.os.Looper;
+import android.os.Handler;
+import android.os.Environment;
+import android.net.Uri;
+import android.media.MediaScannerConnection;
+import android.content.pm.PackageManager;
+import android.content.Intent;
+import android.content.ContentValues;
+import android.Manifest;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -53,6 +70,7 @@ public class MainActivity extends Activity {
     private static final int THEME_DARK = 2;
 
     private static final int INPUT_VIEW_ID = 1001;
+    private static final int REQUEST_SAVE = 2001;
 
     private static final String KEY_VOICE = "voice";
     private static final String KEY_STYLE = "style";
@@ -95,6 +113,20 @@ public class MainActivity extends Activity {
     private Button generateButton;
     private ProgressBar progress;
     private MediaPlayer player;
+    private LinearLayout playerPanel;
+    private Button playButton;
+    private SeekBar seekBar;
+    private TextView timeLabel;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable ticker = new Runnable() {
+        @Override
+        public void run() {
+            if (player != null && player.isPlaying()) {
+                updatePosition();
+                handler.postDelayed(this, 250);
+            }
+        }
+    };
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
     @Override
@@ -109,11 +141,16 @@ public class MainActivity extends Activity {
         applyPalette();
         setContentView(buildUi(savedInstanceState));
         applySystemBars();
+        if (savedInstanceState != null && savedInstanceState.getBoolean("has_audio")
+                && audioFile().exists()) {
+            loadAudio(false);
+        }
     }
 
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
+        outState.putBoolean("has_audio", player != null);
         if (input != null) {
             outState.putString(STATE_TEXT, input.getText().toString());
         }
@@ -324,6 +361,9 @@ public class MainActivity extends Activity {
         progress.setLayoutParams(progressParams);
         content.addView(progress);
 
+        playerPanel = buildPlayerPanel();
+        content.addView(playerPanel);
+
         status = makeText("", 14, colorMuted, false);
         status.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams statusParams = wrapParams();
@@ -413,19 +453,20 @@ public class MainActivity extends Activity {
                 ? settingsPrefs.getString(KEY_CUSTOM_STYLE, "")
                 : STYLE_VALUES[styleIndex];
         stopPlayer();
+        playerPanel.setVisibility(View.GONE);
         setLoading(true);
         status.setText("Generating voice…");
         executor.execute(() -> {
             try {
                 byte[] wav = GeminiTtsClient.generateWav(apiKey, text,
                         model, voice, style);
-                File file = new File(getCacheDir(), "bolo_voice.wav");
+                File file = audioFile();
                 try (FileOutputStream out = new FileOutputStream(file)) {
                     out.write(wav);
                 }
                 runOnUiThread(() -> {
                     setLoading(false);
-                    playWav(file);
+                    loadAudio(true);
                 });
             } catch (GeminiTtsClient.TtsException e) {
                 runOnUiThread(() -> {
@@ -551,40 +592,227 @@ public class MainActivity extends Activity {
         generateButton.setText(loading ? "Generating…" : "Generate voice");
     }
 
-    private void playWav(File file) {
+    private File audioFile() {
+        return new File(getCacheDir(), AudioShareProvider.FILE_NAME);
+    }
+
+    private LinearLayout buildPlayerPanel() {
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setVisibility(View.GONE);
+        LinearLayout.LayoutParams panelParams = wrapParams();
+        panelParams.topMargin = dp(16);
+        panel.setLayoutParams(panelParams);
+
+        seekBar = new SeekBar(this);
+        seekBar.setMinimumHeight(dp(40));
+        seekBar.setContentDescription("Seek");
+        seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
+                if (fromUser && player != null) {
+                    player.seekTo(value);
+                    updateTime(value);
+                }
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar bar) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar bar) {
+            }
+        });
+        panel.addView(seekBar, wrapParams());
+
+        timeLabel = makeText("", 13, colorMuted, false);
+        timeLabel.setGravity(Gravity.CENTER);
+        panel.addView(timeLabel);
+
+        LinearLayout row = new LinearLayout(this);
+        playButton = makeDialogButton("Play", true);
+        Button save = makeDialogButton("Save", false);
+        Button share = makeDialogButton("Share", false);
+        for (Button button : new Button[] {playButton, save, share}) {
+            button.setTextColor(colorText);
+            button.setBackground(rounded(colorSurface, colorBorder, 12));
+            row.addView(button);
+        }
+        playButton.setOnClickListener(view -> togglePlay());
+        save.setOnClickListener(view -> onSaveClicked());
+        share.setOnClickListener(view -> shareAudio());
+        LinearLayout.LayoutParams rowParams = wrapParams();
+        rowParams.topMargin = dp(8);
+        panel.addView(row, rowParams);
+        return panel;
+    }
+
+    private void loadAudio(boolean autoPlay) {
         stopPlayer();
         player = new MediaPlayer();
         try {
-            player.setDataSource(file.getAbsolutePath());
-            player.setOnPreparedListener(mp -> {
-                status.setText("Playing…");
-                mp.start();
-            });
+            player.setDataSource(audioFile().getAbsolutePath());
+            player.prepare(); // Small local file.
             player.setOnCompletionListener(mp -> {
-                status.setText("Done. Tap Generate voice to hear it again.");
-                stopPlayer();
+                playButton.setText("Play");
+                updatePosition();
             });
             player.setOnErrorListener((mp, what, extra) -> {
-                status.setText("Could not play the voice. Please try again.");
                 stopPlayer();
+                playerPanel.setVisibility(View.GONE);
+                status.setText("Could not play the voice. Please try again.");
                 return true;
             });
-            player.prepareAsync();
+            seekBar.setMax(player.getDuration());
+            seekBar.setProgress(0);
+            updateTime(0);
+            playButton.setText("Play");
+            playerPanel.setVisibility(View.VISIBLE);
+            status.setText("Voice ready.");
+            if (autoPlay) {
+                togglePlay();
+            }
         } catch (Exception e) {
-            status.setText("Could not play the voice. Please try again.");
             stopPlayer();
+            status.setText("Could not play the voice. Please try again.");
         }
     }
 
-    private void stopPlayer() {
+    private void togglePlay() {
+        if (player == null) {
+            return;
+        }
+        handler.removeCallbacks(ticker);
+        if (player.isPlaying()) {
+            player.pause();
+            playButton.setText("Play");
+        } else {
+            player.start();
+            playButton.setText("Pause");
+            handler.post(ticker);
+        }
+    }
+
+    private void updatePosition() {
         if (player != null) {
-            try {
-                player.stop();
-            } catch (IllegalStateException ignored) {
-                // Not playing; releasing below is enough.
+            seekBar.setProgress(player.getCurrentPosition());
+            updateTime(player.getCurrentPosition());
+        }
+    }
+
+    private void updateTime(int position) {
+        timeLabel.setText(formatTime(position) + " / " + formatTime(player.getDuration()));
+    }
+
+    private static String formatTime(int millis) {
+        int seconds = millis / 1000;
+        return String.format(Locale.US, "%d:%02d", seconds / 60, seconds % 60);
+    }
+
+    private void onSaveClicked() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {Manifest.permission.WRITE_EXTERNAL_STORAGE},
+                    REQUEST_SAVE);
+            return;
+        }
+        String name = "Bolo_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
+                .format(new Date()) + ".wav";
+        executor.execute(() -> {
+            boolean saved = saveToMusic(name);
+            runOnUiThread(() -> status.setText(saved
+                    ? "Saved to Music/BanglaVoice/" + name
+                    : "Could not save. Check free storage and try again."));
+        });
+    }
+
+    private boolean saveToMusic(String name) {
+        Uri uri = null;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Audio.Media.DISPLAY_NAME, name);
+                values.put(MediaStore.Audio.Media.MIME_TYPE, "audio/wav");
+                values.put(MediaStore.Audio.Media.RELATIVE_PATH,
+                        Environment.DIRECTORY_MUSIC + "/BanglaVoice");
+                values.put(MediaStore.Audio.Media.IS_PENDING, 1);
+                uri = getContentResolver().insert(MediaStore.Audio.Media
+                        .getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
+                try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                    copyAudio(out);
+                }
+                values.clear();
+                values.put(MediaStore.Audio.Media.IS_PENDING, 0);
+                getContentResolver().update(uri, values, null, null);
+            } else {
+                File folder = new File(Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_MUSIC), "BanglaVoice");
+                if (!folder.isDirectory() && !folder.mkdirs()) {
+                    return false;
+                }
+                File target = new File(folder, name);
+                try (OutputStream out = new FileOutputStream(target)) {
+                    copyAudio(out);
+                }
+                MediaScannerConnection.scanFile(this,
+                        new String[] {target.getAbsolutePath()},
+                        new String[] {"audio/wav"}, null);
             }
+            return true;
+        } catch (Exception e) {
+            if (uri != null) {
+                getContentResolver().delete(uri, null, null);
+            }
+            return false;
+        }
+    }
+
+    private void copyAudio(OutputStream out) throws IOException {
+        try (InputStream in = new FileInputStream(audioFile())) {
+            byte[] chunk = new byte[8192];
+            int read;
+            while ((read = in.read(chunk)) != -1) {
+                out.write(chunk, 0, read);
+            }
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        if (code == REQUEST_SAVE) {
+            if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+                onSaveClicked();
+            } else {
+                status.setText("Storage permission is needed to save.");
+            }
+        }
+    }
+
+    private void shareAudio() {
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("audio/wav");
+        send.putExtra(Intent.EXTRA_STREAM, AudioShareProvider.URI);
+        send.setClipData(ClipData.newRawUri("voice", AudioShareProvider.URI));
+        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivity(Intent.createChooser(send, "Share voice"));
+    }
+
+    private void stopPlayer() {
+        handler.removeCallbacks(ticker);
+        if (player != null) {
             player.release();
             player = null;
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (player != null && player.isPlaying()) {
+            togglePlay();
         }
     }
 
