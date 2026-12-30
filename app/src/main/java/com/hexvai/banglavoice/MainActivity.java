@@ -1,6 +1,10 @@
 package com.hexvai.banglavoice;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Color;
@@ -56,6 +60,8 @@ public class MainActivity extends Activity {
     private EditText input;
     private TextView characterCount;
     private TextView status;
+    private TextView apiKeyStatus;
+    private ApiKeyStore apiKeyStore;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -63,6 +69,7 @@ public class MainActivity extends Activity {
 
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         themeMode = prefs.getInt(KEY_THEME_MODE, THEME_SYSTEM);
+        apiKeyStore = new ApiKeyStore(this);
         dark = resolveDarkMode();
         applyPalette();
         applySystemBars();
@@ -185,6 +192,9 @@ public class MainActivity extends Activity {
         subtitle.setLayoutParams(subtitleParams);
         content.addView(subtitle);
 
+        content.addView(makeSpacer(20));
+        content.addView(buildSettingsRow());
+
         content.addView(makeSpacer(24));
         content.addView(makeLabel("Theme"));
         content.addView(buildThemeRow());
@@ -255,8 +265,10 @@ public class MainActivity extends Activity {
         generate.setOnClickListener(view -> {
             if (input.getText().toString().trim().isEmpty()) {
                 status.setText("আগে কিছু বাংলা লিখুন।");
+            } else if (!apiKeyStore.hasKey()) {
+                status.setText("Save your Gemini API key in Settings first.");
             } else {
-                status.setText("Phase 1 setup is complete. "
+                status.setText("API key is saved. "
                         + "Voice generation will be added in the next phase.");
             }
         });
@@ -329,6 +341,162 @@ public class MainActivity extends Activity {
                 recreate();
             }
         });
+        return button;
+    }
+
+    private View buildSettingsRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(16), dp(12), dp(12), dp(12));
+        row.setBackground(rounded(colorSurface, colorBorder, 14));
+        row.setLayoutParams(wrapParams());
+
+        apiKeyStatus = makeText("", 14, colorMuted, false);
+        apiKeyStatus.setLayoutParams(new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(apiKeyStatus);
+        refreshApiKeyStatus();
+
+        Button settings = new Button(this);
+        settings.setText("Settings");
+        settings.setAllCaps(false);
+        settings.setTextSize(14);
+        settings.setTextColor(Color.WHITE);
+        settings.setMinHeight(dp(44));
+        settings.setBackground(rounded(colorAccent, colorAccent, 12));
+        settings.setLayoutParams(new LinearLayout.LayoutParams(dp(104), dp(44)));
+        settings.setOnClickListener(view -> showSettingsDialog());
+        row.addView(settings);
+        return row;
+    }
+
+    private void refreshApiKeyStatus() {
+        if (apiKeyStatus == null) {
+            return;
+        }
+        String key = apiKeyStore.load();
+        apiKeyStatus.setText(key == null
+                ? "Gemini API key: not saved"
+                : "Gemini API key: " + ApiKeyStore.mask(key));
+    }
+
+    private void showSettingsDialog() {
+        int pad = dp(20);
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(pad, dp(8), pad, 0);
+
+        TextView saved = makeText("", 14, colorMuted, false);
+        layout.addView(saved);
+
+        EditText keyInput = new EditText(this);
+        keyInput.setHint("Paste your Gemini API key");
+        keyInput.setTextSize(15);
+        keyInput.setSingleLine(true);
+        keyInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        keyInput.setContentDescription("Gemini API key input");
+        LinearLayout.LayoutParams keyParams = wrapParams();
+        keyParams.topMargin = dp(12);
+        keyInput.setLayoutParams(keyParams);
+        layout.addView(keyInput);
+
+        TextView message = makeText("", 13, colorMuted, false);
+        LinearLayout.LayoutParams messageParams = wrapParams();
+        messageParams.topMargin = dp(8);
+        message.setLayoutParams(messageParams);
+        layout.addView(message);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Settings")
+                .setView(layout)
+                .create();
+
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams buttonsParams = wrapParams();
+        buttonsParams.topMargin = dp(16);
+        buttons.setLayoutParams(buttonsParams);
+        layout.addView(buttons);
+
+        Button paste = makeDialogButton("Paste", true);
+        Button save = makeDialogButton("Save", false);
+        Button delete = makeDialogButton("Delete", false);
+        Button close = makeDialogButton("Close", false);
+        buttons.addView(paste);
+        buttons.addView(save);
+        buttons.addView(delete);
+        buttons.addView(close);
+
+        Runnable refresh = () -> {
+            String key = apiKeyStore.load();
+            saved.setText(key == null
+                    ? "No API key saved yet."
+                    : "Saved key: " + ApiKeyStore.mask(key));
+            delete.setEnabled(key != null);
+            refreshApiKeyStatus();
+        };
+        refresh.run();
+
+        paste.setOnClickListener(view -> {
+            ClipboardManager clipboard = (ClipboardManager)
+                    getSystemService(Context.CLIPBOARD_SERVICE);
+            ClipData clip = clipboard == null ? null : clipboard.getPrimaryClip();
+            if (clip != null && clip.getItemCount() > 0
+                    && clip.getItemAt(0).getText() != null) {
+                keyInput.setText(clip.getItemAt(0).getText().toString().trim());
+                keyInput.setSelection(keyInput.getText().length());
+                message.setText("Pasted. Tap Save to store it encrypted.");
+            } else {
+                message.setText("Clipboard is empty. Copy your key first.");
+            }
+        });
+
+        save.setOnClickListener(view -> {
+            String key = keyInput.getText().toString().trim();
+            if (key.isEmpty()) {
+                message.setText("Paste your API key first.");
+                return;
+            }
+            if (key.contains(" ") || key.contains("\n") || key.contains("\t")) {
+                message.setText("That does not look like an API key (it contains spaces).");
+                return;
+            }
+            try {
+                apiKeyStore.save(key);
+                keyInput.setText("");
+                message.setText("Saved. It is encrypted with Android Keystore "
+                        + "and excluded from backup.");
+                refresh.run();
+            } catch (Exception e) {
+                message.setText("Could not save the key on this device. Please try again.");
+            }
+        });
+
+        delete.setOnClickListener(view -> {
+            apiKeyStore.delete();
+            keyInput.setText("");
+            message.setText("API key deleted from this device.");
+            refresh.run();
+        });
+
+        close.setOnClickListener(view -> dialog.dismiss());
+        dialog.show();
+    }
+
+    private Button makeDialogButton(String label, boolean first) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextSize(14);
+        button.setMinHeight(dp(48));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                0, dp(48), 1f);
+        if (!first) {
+            params.leftMargin = dp(8);
+        }
+        button.setLayoutParams(params);
         return button;
     }
 

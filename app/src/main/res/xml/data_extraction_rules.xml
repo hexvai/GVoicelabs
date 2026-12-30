@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- API 31+ backup rules: the encrypted API key storage (and app
+     preferences) must never leave the device via cloud backup or
+     device-to-device transfer. The manifest also sets
+     android:allowBackup="false"; this is a second layer. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="bolo_secure_prefs.xml" />
+        <exclude domain="sharedpref" path="bolo_prefs.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="bolo_secure_prefs.xml" />
+        <exclude domain="sharedpref" path="bolo_prefs.xml" />
+    </device-transfer>
+</data-extraction-rules>

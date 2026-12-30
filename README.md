@@ -25,4 +25,7 @@ is added in a later phase.
 ## API key
 
 No Gemini API key is stored in this code or repository, and none must
-ever be committed here.
+ever be committed here. In the app, open **Settings** to paste, save
+or delete your own key. It is stored only on the device, encrypted
+with an Android Keystore AES-GCM key, shown masked, and excluded
+from backup.

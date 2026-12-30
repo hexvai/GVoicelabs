@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pre-API 31 backup rules: exclude the encrypted API key storage
+     (and app preferences) from Auto Backup. The manifest also sets
+     android:allowBackup="false"; this is a second layer. -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="bolo_secure_prefs.xml" />
+    <exclude domain="sharedpref" path="bolo_prefs.xml" />
+</full-backup-content>
