@@ -135,6 +135,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        CrashLog.install(this);
 
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         settingsPrefs = prefs;
@@ -144,6 +145,7 @@ public class MainActivity extends Activity {
         applyPalette();
         setContentView(buildUi(savedInstanceState));
         applySystemBars();
+        showLastCrash();
         if (savedInstanceState != null && savedInstanceState.getBoolean("has_audio")
                 && audioFile().exists()) {
             loadAudio(false);
@@ -157,6 +159,27 @@ public class MainActivity extends Activity {
         if (input != null) {
             outState.putString(STATE_TEXT, input.getText().toString());
         }
+    }
+
+    /** Shows the previous crash, if any, so it can be screenshotted and sent. */
+    private void showLastCrash() {
+        String crash = CrashLog.read(this);
+        if (crash == null) {
+            return;
+        }
+        TextView text = new TextView(this);
+        text.setText(crash);
+        text.setTextSize(12);
+        text.setTextIsSelectable(true);
+        int pad = dp(16);
+        text.setPadding(pad, pad, pad, pad);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(text);
+        new AlertDialog.Builder(this, dialogTheme())
+                .setTitle("Last crash: screenshot this and send it")
+                .setView(scroll)
+                .setPositiveButton("Close", (dialog, which) -> CrashLog.clear(this))
+                .show();
     }
 
     private boolean resolveDarkMode() {
