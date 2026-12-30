@@ -4,7 +4,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.io.RandomAccessFile;
+import java.io.BufferedOutputStream;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -45,69 +45,34 @@ final class LongText {
         return parts;
     }
 
-    /** Writes one WAV with a single header from parts that share a format. */
+    /** Same loudness target Story mode uses, so volume stays even. */
+    static final int TARGET_RMS = 3000;
+    static final int QUIET_RMS = 1500;
+    private static final int PAUSE_MS = 300;
+
     static void join(List<File> parts, File target) throws IOException {
-        byte[] format = null;
-        List<long[]> data = new ArrayList<>();
-        long total = 0;
-        for (File part : parts) {
-            try (RandomAccessFile in = new RandomAccessFile(part, "r")) {
-                in.seek(12);
-                long[] found = null;
-                while (found == null && in.getFilePointer() + 8 <= in.length()) {
-                    int id = in.readInt();
-                    long size = Integer.reverseBytes(in.readInt()) & 0xffffffffL;
-                    long start = in.getFilePointer();
-                    if (id == 0x666d7420) { // "fmt "
-                        byte[] fmt = new byte[16];
-                        in.readFully(fmt);
-                        if (format == null) {
-                            format = fmt;
-                        }
-                    } else if (id == 0x64617461) { // "data"
-                        found = new long[] {start, Math.min(size, in.length() - start)};
-                    }
-                    in.seek(start + size + (size & 1));
-                }
-                if (found == null) {
-                    throw new IOException("Damaged audio part");
-                }
-                data.add(found);
-                total += found[1];
-            }
-        }
-        if (format == null) {
-            throw new IOException("Damaged audio part");
-        }
-        try (OutputStream out = new FileOutputStream(target)) {
-            out.write(new byte[] {'R', 'I', 'F', 'F'});
-            writeInt(out, total + 36);
-            out.write(new byte[] {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '});
-            writeInt(out, 16);
-            out.write(format);
-            out.write(new byte[] {'d', 'a', 't', 'a'});
-            writeInt(out, total);
-            byte[] chunk = new byte[8192];
-            for (int i = 0; i < parts.size(); i++) {
-                try (RandomAccessFile in = new RandomAccessFile(parts.get(i), "r")) {
-                    in.seek(data.get(i)[0]);
-                    long left = data.get(i)[1];
-                    while (left > 0) {
-                        int n = in.read(chunk, 0, (int) Math.min(chunk.length, left));
-                        if (n < 0) {
-                            throw new IOException("Damaged audio part");
-                        }
-                        out.write(chunk, 0, n);
-                        left -= n;
-                    }
-                }
-            }
-        }
+        join(parts, target, TARGET_RMS);
     }
 
-    private static void writeInt(OutputStream out, long value) throws IOException {
-        for (int shift = 0; shift < 32; shift += 8) {
-            out.write((int) (value >>> shift) & 0xff);
+    /**
+     * Writes one WAV from the parts: each part is loudness-normalized
+     * (like Story mode) and a short pause separates consecutive parts,
+     * so a long script does not jump in volume or run together.
+     */
+    static void join(List<File> parts, File target, int targetRms) throws IOException {
+        File raw = new File(target.getParentFile(), target.getName() + ".pcm");
+        try (OutputStream out = new BufferedOutputStream(new FileOutputStream(raw))) {
+            for (int i = 0; i < parts.size(); i++) {
+                if (i > 0) {
+                    Wav.silence(out, PAUSE_MS);
+                }
+                byte[] pcm = Wav.readPcm(parts.get(i));
+                Wav.normalize(pcm, targetRms);
+                out.write(pcm);
+            }
         }
+        Wav.wrap(raw, target);
+        raw.delete();
     }
+
 }

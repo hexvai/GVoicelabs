@@ -15,14 +15,9 @@ import java.util.concurrent.atomic.AtomicReference;
 final class StoryAudio {
 
     /** Lets the caller cancel and see rate-limit waits. */
-    interface Job {
-        boolean cancelled();
-
-        void waiting(int secondsLeft);
+    interface Job extends GeminiTtsClient.RetryJob {
     }
 
-    private static final int TARGET_RMS = 3000;
-    private static final int QUIET_RMS = 1500;
 
     private final File folder;
     private final AtomicReference<HttpURLConnection> active = new AtomicReference<>();
@@ -80,31 +75,15 @@ final class StoryAudio {
     File fetch(String apiKey, String text, String model, String voice, String style, Job job)
             throws GeminiTtsClient.TtsException, IOException {
         File file = file(model, voice, style, text);
-        for (int attempt = 0; !file.exists() && !job.cancelled(); attempt++) {
-            try {
-                byte[] wav = GeminiTtsClient.generateWav(
-                        apiKey, text, model, voice, style, active);
-                File temp = new File(folder, "temp");
-                try (FileOutputStream out = new FileOutputStream(temp)) {
-                    out.write(wav);
-                }
-                if (!temp.renameTo(file)) {
-                    throw new IOException("Could not store audio");
-                }
-            } catch (GeminiTtsClient.TtsException e) {
-                // Short per-minute limits: wait as the server asks, then retry.
-                if (attempt >= 2 || e.retryAfterSeconds <= 0 || e.retryAfterSeconds > 90) {
-                    throw e;
-                }
-                for (int left = e.retryAfterSeconds; left > 0 && !job.cancelled(); left--) {
-                    job.waiting(left);
-                    try {
-                        Thread.sleep(1000);
-                    } catch (InterruptedException interrupted) {
-                        Thread.currentThread().interrupt();
-                        throw e;
-                    }
-                }
+        if (!file.exists() && !job.cancelled()) {
+            byte[] wav = GeminiTtsClient.generateWavRetrying(
+                    apiKey, text, model, voice, style, active, job);
+            File temp = new File(folder, "temp");
+            try (FileOutputStream out = new FileOutputStream(temp)) {
+                out.write(wav);
+            }
+            if (!temp.renameTo(file)) {
+                throw new IOException("Could not store audio");
             }
         }
         return file;
@@ -132,7 +111,7 @@ final class StoryAudio {
                 for (String part : LongText.split(line.text)) {
                     byte[] pcm = Wav.readPcm(file(model, voices.get(i), line.style(), part));
                     Wav.normalize(pcm,
-                            line.emotion.equals("Whispering") ? QUIET_RMS : TARGET_RMS);
+                            line.emotion.equals("Whispering") ? LongText.QUIET_RMS : LongText.TARGET_RMS);
                     out.write(pcm);
                     bytes += pcm.length;
                 }

@@ -54,7 +54,47 @@ final class GeminiTtsClient {
         }
     }
 
+    /** Lets the caller cancel a retry wait and show its countdown. */
+    interface RetryJob {
+        boolean cancelled();
+
+        void waiting(int secondsLeft);
+    }
+
     private GeminiTtsClient() {
+    }
+
+    /**
+     * Like {@link #generateWav}, but a short per-minute quota limit is
+     * waited out (as the server asks, up to 90 s) and retried, up to
+     * three attempts in total. Home and Story share this logic.
+     */
+    static byte[] generateWavRetrying(String apiKey, String text, String model,
+            String voice, String style,
+            AtomicReference<HttpURLConnection> active, RetryJob job)
+            throws TtsException {
+        for (int attempt = 0; ; attempt++) {
+            try {
+                return generateWav(apiKey, text, model, voice, style, active);
+            } catch (TtsException e) {
+                if (attempt >= 2 || e.retryAfterSeconds <= 0
+                        || e.retryAfterSeconds > 90 || job.cancelled()) {
+                    throw e;
+                }
+                for (int left = e.retryAfterSeconds; left > 0; left--) {
+                    if (job.cancelled()) {
+                        throw e;
+                    }
+                    job.waiting(left);
+                    try {
+                        Thread.sleep(1000);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw e;
+                    }
+                }
+            }
+        }
     }
 
     /** Returns WAV bytes for the given Bangla text. Blocking: background thread only. */

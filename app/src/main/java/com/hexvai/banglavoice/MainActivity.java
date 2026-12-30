@@ -75,9 +75,15 @@ public class MainActivity extends Activity {
     private static final String KEY_CUSTOM_STYLE = "custom_style";
     private static final String KEY_MODEL = "model";
 
-    private static final String[] VOICES = {
+    // All 30 prebuilt voices, the same list Story mode uses.
+    private static final String[] VOICES = Voices.all();
+    // Home showed only these 8 before; a saved index into that list is
+    // remapped once so the chosen voice does not silently change.
+    private static final String[] OLD_VOICES = {
             "Kore", "Puck", "Charon", "Fenrir",
             "Sulafat", "Aoede", "Algenib", "Gacrux"};
+    private static final String PREVIEW_TEXT =
+            "\u09a8\u09ae\u09b8\u09cd\u0995\u09be\u09b0, \u098f\u099f\u09be \u0986\u09ae\u09be\u09b0 \u0995\u09a3\u09cd\u09a0\u09b8\u09cd\u09ac\u09b0\u0964 \u0995\u09c7\u09ae\u09a8 \u09b2\u09be\u0997\u099b\u09c7?";
     private static final String[] STYLE_LABELS = {
             "Normal", "Happy", "Sad", "Excited", "Whisper", "Storytelling", "Custom"};
     private static final String[] STYLE_VALUES = {
@@ -127,6 +133,9 @@ public class MainActivity extends Activity {
     private static final String KEY_DRAFT = "draft_text";
 
     private Button cancelButton;
+    private boolean loading;
+    private StoryAudio storyAudio;
+    private MediaPlayer previewPlayer;
     private FrameLayout.LayoutParams contentParams;
     private volatile int job;
     private final AtomicReference<HttpURLConnection> activeRequest = new AtomicReference<>();
@@ -139,6 +148,8 @@ public class MainActivity extends Activity {
 
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         settingsPrefs = prefs;
+        migrateVoiceIndex(prefs);
+        storyAudio = new StoryAudio(getCacheDir());
         themeMode = prefs.getInt(KEY_THEME_MODE, THEME_SYSTEM);
         apiKeyStore = new ApiKeyStore(this);
         dark = resolveDarkMode();
@@ -364,7 +375,30 @@ public class MainActivity extends Activity {
 
         content.addView(makeSpacer(16));
         content.addView(makeLabel("Voice"));
-        content.addView(makePicker("Voice", VOICES, KEY_VOICE));
+        LinearLayout voiceRow = new LinearLayout(this);
+        Button voicePicker = makePicker("Voice", voiceLabels(), KEY_VOICE);
+        LinearLayout.LayoutParams pickerParams = new LinearLayout.LayoutParams(
+                0, dp(48), 1f);
+        pickerParams.topMargin = dp(8);
+        voicePicker.setLayoutParams(pickerParams);
+        voiceRow.addView(voicePicker);
+        Button preview = new Button(this);
+        preview.setText("\u25b6 Preview");
+        preview.setAllCaps(false);
+        preview.setTextSize(14);
+        preview.setTextColor(colorText);
+        preview.setMinHeight(dp(48));
+        preview.setPadding(dp(14), 0, dp(14), 0);
+        preview.setBackground(buttonBackground(colorSurface, colorBorder, 12));
+        preview.setContentDescription("Preview selected voice");
+        LinearLayout.LayoutParams previewParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(48));
+        previewParams.topMargin = dp(8);
+        previewParams.leftMargin = dp(8);
+        preview.setLayoutParams(previewParams);
+        preview.setOnClickListener(view -> previewVoice());
+        voiceRow.addView(preview);
+        content.addView(voiceRow);
         content.addView(makeSpacer(12));
         content.addView(makeLabel("Style"));
         content.addView(makePicker("Style", STYLE_LABELS, KEY_STYLE));
@@ -449,6 +483,7 @@ public class MainActivity extends Activity {
                 ? settingsPrefs.getString(KEY_CUSTOM_STYLE, "")
                 : STYLE_VALUES[styleIndex];
         stopPlayer();
+        stopPreview();
         playerPanel.setVisibility(View.GONE);
         cancelJob();
         int current = job;
@@ -480,8 +515,30 @@ public class MainActivity extends Activity {
                             status.setText(progressText);
                         }
                     });
-                    byte[] wav = GeminiTtsClient.generateWav(apiKey, part, model, voice,
-                            style, activeRequest);
+                    // Same quota wait-and-retry Story mode uses.
+                    byte[] wav = GeminiTtsClient.generateWavRetrying(
+                            apiKey, part, model, voice, style, activeRequest,
+                            new GeminiTtsClient.RetryJob() {
+                                @Override
+                                public boolean cancelled() {
+                                    return current != job;
+                                }
+
+                                @Override
+                                public void waiting(int left) {
+                                    runOnUiThread(() -> {
+                                        if (current == job) {
+                                            status.setText("Rate limit. Retrying in "
+                                                    + left + " s\u2026");
+                                        }
+                                    });
+                                }
+                            });
+                    runOnUiThread(() -> {
+                        if (current == job) {
+                            status.setText(progressText);
+                        }
+                    });
                     File temp = new File(folder, "temp");
                     try (FileOutputStream out = new FileOutputStream(temp)) {
                         out.write(wav);
@@ -495,7 +552,9 @@ public class MainActivity extends Activity {
             if (current != job) {
                 return;
             }
-            LongText.join(files, audioFile());
+            LongText.join(files, audioFile(),
+                    style.toLowerCase(Locale.US).contains("whisper")
+                            ? LongText.QUIET_RMS : LongText.TARGET_RMS);
             boolean kept = addToHistory(text);
             for (File file : files) {
                 file.delete();
@@ -528,6 +587,9 @@ public class MainActivity extends Activity {
     /** Stops the running job, if any. Finished parts stay for a retry. */
     private void cancelJob() {
         job++;
+        if (storyAudio != null) {
+            storyAudio.abort();
+        }
         HttpURLConnection connection = activeRequest.getAndSet(null);
         if (connection != null) {
             new Thread(connection::disconnect).start();
@@ -658,6 +720,107 @@ public class MainActivity extends Activity {
         input.requestFocus();
     }
 
+    /** One-time remap from the old 8-voice index to the full 30-voice list. */
+    private void migrateVoiceIndex(SharedPreferences prefs) {
+        if (prefs.getBoolean("voice_list_30", false)) {
+            return;
+        }
+        int old = prefs.getInt(KEY_VOICE, 0);
+        String name = old >= 0 && old < OLD_VOICES.length ? OLD_VOICES[old] : "Kore";
+        int index = 0;
+        for (int i = 0; i < VOICES.length; i++) {
+            if (VOICES[i].equals(name)) {
+                index = i;
+                break;
+            }
+        }
+        prefs.edit().putInt(KEY_VOICE, index).putBoolean("voice_list_30", true).apply();
+    }
+
+    private static String[] voiceLabels() {
+        String[] labels = new String[VOICES.length];
+        for (int i = 0; i < VOICES.length; i++) {
+            labels[i] = VOICES[i] + " (" + Voices.gender(VOICES[i]) + ")";
+        }
+        return labels;
+    }
+
+    /** Plays a short sample in the selected voice (cached, like Story). */
+    private void previewVoice() {
+        String apiKey = apiKeyStore.load();
+        if (loading || apiKey == null) {
+            status.setText(loading ? "Wait for generation to finish."
+                    : "Save your Gemini API key in Settings first.");
+            return;
+        }
+        String voice = VOICES[selected(KEY_VOICE, VOICES.length)];
+        String model = MODELS[selected(KEY_MODEL, MODELS.length)];
+        stopPlayer();
+        stopPreview();
+        cancelJob();
+        int current = job;
+        setLoading(true);
+        status.setText("Loading " + voice + "\u2026");
+        executor.execute(() -> {
+            try {
+                File file = storyAudio.fetch(apiKey, PREVIEW_TEXT, model, voice, "",
+                        new StoryAudio.Job() {
+                            @Override
+                            public boolean cancelled() {
+                                return current != job;
+                            }
+
+                            @Override
+                            public void waiting(int left) {
+                                runOnUiThread(() -> {
+                                    if (current == job) {
+                                        status.setText("Rate limit. Retrying in "
+                                                + left + " s\u2026");
+                                    }
+                                });
+                            }
+                        });
+                runOnUiThread(() -> {
+                    if (current == job) {
+                        setLoading(false);
+                        status.setText("Preview: " + voice);
+                        playPreview(file);
+                    }
+                });
+            } catch (Exception e) {
+                String message = e instanceof GeminiTtsClient.TtsException
+                        ? e.getMessage() : "Could not play the preview.";
+                runOnUiThread(() -> {
+                    if (current == job) {
+                        setLoading(false);
+                        status.setText(message);
+                    }
+                });
+            }
+        });
+    }
+
+    private void playPreview(File file) {
+        stopPreview();
+        previewPlayer = new MediaPlayer();
+        try {
+            previewPlayer.setDataSource(file.getAbsolutePath());
+            previewPlayer.setOnCompletionListener(mp -> stopPreview());
+            previewPlayer.prepare();
+            previewPlayer.start();
+        } catch (Exception e) {
+            stopPreview();
+            status.setText("Could not play the preview.");
+        }
+    }
+
+    private void stopPreview() {
+        if (previewPlayer != null) {
+            previewPlayer.release();
+            previewPlayer = null;
+        }
+    }
+
     private int selected(String key, int length) {
         int index = settingsPrefs.getInt(key, 0);
         return index >= 0 && index < length ? index : 0;
@@ -715,7 +878,8 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    private void setLoading(boolean loading) {
+    private void setLoading(boolean value) {
+        loading = value;
         progress.setVisibility(loading ? View.VISIBLE : View.GONE);
         cancelButton.setVisibility(loading ? View.VISIBLE : View.GONE);
         generateButton.setEnabled(!loading);
@@ -891,6 +1055,7 @@ public class MainActivity extends Activity {
     protected void onStop() {
         super.onStop();
         settingsPrefs.edit().putString(KEY_DRAFT, input.getText().toString()).apply();
+        stopPreview();
         if (player != null && player.isPlaying()) {
             togglePlay();
         }
@@ -900,6 +1065,7 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         cancelJob();
         stopPlayer();
+        stopPreview();
         executor.shutdownNow();
         super.onDestroy();
     }
