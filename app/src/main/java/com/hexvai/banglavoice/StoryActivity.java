@@ -72,6 +72,7 @@ public class StoryActivity extends Activity {
     private LinearLayout timeline;
     private LinearLayout playerPanel;
     private Button generateButton;
+    private Button bgmButton;
     private Button cancelButton;
     private Button playButton;
     private ProgressBar progress;
@@ -192,6 +193,9 @@ public class StoryActivity extends Activity {
 
         content.addView(picker("Model", MODEL_LABELS, "model", 0), spaced(16));
         content.addView(picker("Pause between dialogues", GAP_LABELS, "story_gap", 2), spaced(8));
+        bgmButton = button("", view -> bgmOptions());
+        content.addView(bgmButton, spaced(8));
+        showBgm();
 
         generateButton = button("Generate Story Audio", view -> generate(-1));
         generateButton.setTextColor(Color.WHITE);
@@ -548,7 +552,9 @@ public class StoryActivity extends Activity {
             if (complete) {
                 try {
                     offsets = audio.merge(story, voices, model, gap, storyFile());
-                    message = "Story ready.";
+                    message = BgmMixer.mix(this, storyFile())
+                            ? "Story ready."
+                            : "Story ready, but background music could not be mixed.";
                 } catch (Exception e) {
                     message = "Could not merge the audio.";
                 }
@@ -814,6 +820,74 @@ public class StoryActivity extends Activity {
                         });
                     }
                 });
+    }
+
+    private void showBgm() {
+        if (bgmButton != null) {
+            bgmButton.setText("Background music: " + (BgmMixer.enabled(this)
+                    ? BgmMixer.label(this) + " \u00b7 "
+                            + BgmMixer.volumePercent(this) + "%"
+                    : "None") + "  \u25be");
+        }
+    }
+
+    private void bgmOptions() {
+        String[] options = BgmMixer.enabled(this)
+                ? new String[] {"Choose music file", "Volume: "
+                        + BgmMixer.volumePercent(this) + "% (tap to change)",
+                        "Remove background music"}
+                : new String[] {"Choose music file"};
+        choose("Background music", options, which -> {
+            if (which == 0) {
+                Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                pick.setType("audio/*");
+                pick.addCategory(Intent.CATEGORY_OPENABLE);
+                startActivityForResult(pick, 2004);
+            } else if (which == 1) {
+                int[] volumes = {10, 15, 20, 30, 40};
+                int current = BgmMixer.volumePercent(this);
+                int next = volumes[0];
+                for (int i = 0; i < volumes.length; i++) {
+                    if (volumes[i] == current) {
+                        next = volumes[(i + 1) % volumes.length];
+                    }
+                }
+                prefs.edit().putInt(BgmMixer.KEY_VOLUME, next).apply();
+                showBgm();
+            } else {
+                prefs.edit().remove(BgmMixer.KEY_URI)
+                        .remove(BgmMixer.KEY_NAME).apply();
+                showBgm();
+            }
+        });
+    }
+
+    @Override
+    protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code == 2004 && result == RESULT_OK && data != null
+                && data.getData() != null) {
+            android.net.Uri uri = data.getData();
+            try {
+                getContentResolver().takePersistableUriPermission(uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception ignored) {
+            }
+            String name = "Music file";
+            try (android.database.Cursor cursor = getContentResolver().query(
+                    uri, new String[] {android.provider.OpenableColumns.DISPLAY_NAME},
+                    null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    name = cursor.getString(0);
+                }
+            } catch (Exception ignored) {
+            }
+            prefs.edit().putString(BgmMixer.KEY_URI, uri.toString())
+                    .putString(BgmMixer.KEY_NAME, name).apply();
+            showBgm();
+            status.setText("Background music will be mixed under the story. "
+                    + "Generate again to apply.");
+        }
     }
 
     private void share() {

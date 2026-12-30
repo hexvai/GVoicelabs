@@ -69,6 +69,7 @@ public class MainActivity extends Activity {
 
     private static final int INPUT_VIEW_ID = 1001;
     private static final int REQUEST_SAVE = 2001;
+    private static final int REQUEST_BGM = 2003;
 
     private static final String KEY_VOICE = "voice";
     private static final String KEY_STYLE = "style";
@@ -138,6 +139,7 @@ public class MainActivity extends Activity {
     private MediaPlayer previewPlayer;
     private PcmPlayer pcmPlayer;
     private boolean streamedAudio;
+    private Button bgmButton;
     private FrameLayout.LayoutParams contentParams;
     private volatile int job;
     private final AtomicReference<HttpURLConnection> activeRequest = new AtomicReference<>();
@@ -407,6 +409,12 @@ public class MainActivity extends Activity {
         content.addView(makeSpacer(12));
         content.addView(makeLabel("Model"));
         content.addView(makePicker("Model", MODEL_LABELS, KEY_MODEL));
+        content.addView(makeSpacer(12));
+        content.addView(makeLabel("Background music"));
+        bgmButton = makePickerButton();
+        bgmButton.setOnClickListener(view -> bgmOptions());
+        content.addView(bgmButton);
+        showBgm();
 
         Button generate = new Button(this);
         generateButton = generate;
@@ -593,6 +601,7 @@ public class MainActivity extends Activity {
             LongText.join(files, audioFile(),
                     style.toLowerCase(Locale.US).contains("whisper")
                             ? LongText.QUIET_RMS : LongText.TARGET_RMS);
+            boolean mixed = BgmMixer.mix(this, audioFile());
             boolean kept = addToHistory(text);
             for (File file : files) {
                 file.delete();
@@ -604,7 +613,10 @@ public class MainActivity extends Activity {
                     setLoading(false);
                     // Already heard it live; do not replay from the top.
                     loadAudio(!streamed);
-                    if (!kept) {
+                    if (!mixed) {
+                        status.setText("Voice ready, but background music "
+                                + "could not be mixed. Choose the file again.");
+                    } else if (!kept) {
                         status.setText("Voice ready, but history could not be saved.");
                     }
                 }
@@ -892,6 +904,90 @@ public class MainActivity extends Activity {
     private int selected(String key, int length) {
         int index = settingsPrefs.getInt(key, 0);
         return index >= 0 && index < length ? index : 0;
+    }
+
+    private Button makePickerButton() {
+        Button button = new Button(this);
+        button.setAllCaps(false);
+        button.setTextSize(15);
+        button.setTextColor(colorText);
+        button.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        button.setPadding(dp(16), 0, dp(16), 0);
+        button.setBackground(buttonBackground(colorSurface, colorBorder, 12));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
+        params.topMargin = dp(8);
+        button.setLayoutParams(params);
+        return button;
+    }
+
+    private void showBgm() {
+        bgmButton.setText(BgmMixer.enabled(this)
+                ? BgmMixer.label(this) + " \u00b7 " + BgmMixer.volumePercent(this)
+                        + "%  \u25be"
+                : "None  \u25be");
+    }
+
+    private void bgmOptions() {
+        String[] options = BgmMixer.enabled(this)
+                ? new String[] {"Choose music file", "Volume: "
+                        + BgmMixer.volumePercent(this) + "% (tap to change)",
+                        "Remove background music"}
+                : new String[] {"Choose music file"};
+        new AlertDialog.Builder(this, dialogTheme())
+                .setTitle("Background music")
+                .setItems(options, (dialog, which) -> {
+                    if (which == 0) {
+                        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                        pick.setType("audio/*");
+                        pick.addCategory(Intent.CATEGORY_OPENABLE);
+                        startActivityForResult(pick, REQUEST_BGM);
+                    } else if (which == 1) {
+                        int[] volumes = {10, 15, 20, 30, 40};
+                        int current = BgmMixer.volumePercent(this);
+                        int next = volumes[0];
+                        for (int i = 0; i < volumes.length; i++) {
+                            if (volumes[i] == current) {
+                                next = volumes[(i + 1) % volumes.length];
+                            }
+                        }
+                        settingsPrefs.edit()
+                                .putInt(BgmMixer.KEY_VOLUME, next).apply();
+                        showBgm();
+                    } else {
+                        settingsPrefs.edit().remove(BgmMixer.KEY_URI)
+                                .remove(BgmMixer.KEY_NAME).apply();
+                        showBgm();
+                    }
+                })
+                .show();
+    }
+
+    @Override
+    protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code == REQUEST_BGM && result == RESULT_OK && data != null
+                && data.getData() != null) {
+            android.net.Uri uri = data.getData();
+            try {
+                getContentResolver().takePersistableUriPermission(uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception ignored) {
+            }
+            String name = "Music file";
+            try (android.database.Cursor cursor = getContentResolver().query(
+                    uri, new String[] {android.provider.OpenableColumns.DISPLAY_NAME},
+                    null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    name = cursor.getString(0);
+                }
+            } catch (Exception ignored) {
+            }
+            settingsPrefs.edit().putString(BgmMixer.KEY_URI, uri.toString())
+                    .putString(BgmMixer.KEY_NAME, name).apply();
+            showBgm();
+            status.setText("Background music will be mixed under the voice.");
+        }
     }
 
     private Button makePicker(String title, String[] options, String key) {
