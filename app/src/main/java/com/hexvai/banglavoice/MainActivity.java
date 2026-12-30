@@ -8,15 +8,10 @@ import java.io.InputStream;
 import java.io.IOException;
 import java.io.FileInputStream;
 import android.widget.SeekBar;
-import android.provider.MediaStore;
 import android.os.Looper;
 import android.os.Handler;
-import android.os.Environment;
-import android.net.Uri;
-import android.media.MediaScannerConnection;
 import android.content.pm.PackageManager;
 import android.content.Intent;
-import android.content.ContentValues;
 import android.Manifest;
 import android.app.AlertDialog;
 import android.content.ClipData;
@@ -281,6 +276,11 @@ public class MainActivity extends Activity {
 
         content.addView(makeSpacer(20));
         content.addView(buildSettingsRow());
+
+        Button story = makeOutlineButton("Story mode (multiple characters)");
+        story.setOnClickListener(view ->
+                startActivity(new Intent(this, StoryActivity.class)));
+        content.addView(story);
 
         content.addView(makeSpacer(24));
         content.addView(makeLabel("Theme"));
@@ -911,65 +911,12 @@ public class MainActivity extends Activity {
                     REQUEST_SAVE);
             return;
         }
-        String name = "Bolo_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
-                .format(new Date()) + ".wav";
         executor.execute(() -> {
-            boolean saved = saveToMusic(name);
-            runOnUiThread(() -> status.setText(saved
+            String name = AudioSaver.save(this, audioFile());
+            runOnUiThread(() -> status.setText(name != null
                     ? "Saved to Music/BanglaVoice/" + name
                     : "Could not save. Check free storage and try again."));
         });
-    }
-
-    private boolean saveToMusic(String name) {
-        Uri uri = null;
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                ContentValues values = new ContentValues();
-                values.put(MediaStore.Audio.Media.DISPLAY_NAME, name);
-                values.put(MediaStore.Audio.Media.MIME_TYPE, "audio/wav");
-                values.put(MediaStore.Audio.Media.RELATIVE_PATH,
-                        Environment.DIRECTORY_MUSIC + "/BanglaVoice");
-                values.put(MediaStore.Audio.Media.IS_PENDING, 1);
-                uri = getContentResolver().insert(MediaStore.Audio.Media
-                        .getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
-                try (OutputStream out = getContentResolver().openOutputStream(uri)) {
-                    copyAudio(out);
-                }
-                values.clear();
-                values.put(MediaStore.Audio.Media.IS_PENDING, 0);
-                getContentResolver().update(uri, values, null, null);
-            } else {
-                File folder = new File(Environment.getExternalStoragePublicDirectory(
-                        Environment.DIRECTORY_MUSIC), "BanglaVoice");
-                if (!folder.isDirectory() && !folder.mkdirs()) {
-                    return false;
-                }
-                File target = new File(folder, name);
-                try (OutputStream out = new FileOutputStream(target)) {
-                    copyAudio(out);
-                }
-                MediaScannerConnection.scanFile(this,
-                        new String[] {target.getAbsolutePath()},
-                        new String[] {"audio/wav"}, null);
-            }
-            return true;
-        } catch (Exception e) {
-            if (uri != null) {
-                getContentResolver().delete(uri, null, null);
-            }
-            return false;
-        }
-    }
-
-    private void copyAudio(OutputStream out) throws IOException {
-        try (InputStream in = new FileInputStream(audioFile())) {
-            byte[] chunk = new byte[8192];
-            int read;
-            while ((read = in.read(chunk)) != -1) {
-                out.write(chunk, 0, read);
-            }
-        }
     }
 
     @Override

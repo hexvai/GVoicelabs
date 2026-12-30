@@ -17,21 +17,29 @@ public class AudioShareProvider extends ContentProvider {
     static final String FILE_NAME = "Bolo_voice.wav";
     static final Uri URI = Uri.parse("content://com.hexvai.banglavoice.share/" + FILE_NAME);
 
+    static final String STORY_NAME = "Bolo_story.wav";
+    static final Uri STORY_URI =
+            Uri.parse("content://com.hexvai.banglavoice.share/" + STORY_NAME);
+
     @Override
     public boolean onCreate() {
         return true;
     }
 
-    private File file() {
-        return new File(getContext().getCacheDir(), FILE_NAME);
+    /** Only the two known files can ever be read. */
+    private File file(Uri uri) throws FileNotFoundException {
+        if (URI.equals(uri) || STORY_URI.equals(uri)) {
+            return new File(getContext().getCacheDir(), uri.getLastPathSegment());
+        }
+        throw new FileNotFoundException("Not available");
     }
 
     @Override
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
-        if (!URI.equals(uri) || !"r".equals(mode)) {
+        if (!"r".equals(mode)) {
             throw new FileNotFoundException("Not available");
         }
-        return ParcelFileDescriptor.open(file(), ParcelFileDescriptor.MODE_READ_ONLY);
+        return ParcelFileDescriptor.open(file(uri), ParcelFileDescriptor.MODE_READ_ONLY);
     }
 
     @Override
@@ -43,9 +51,13 @@ public class AudioShareProvider extends ContentProvider {
         MatrixCursor.RowBuilder row = cursor.newRow();
         for (String column : columns) {
             if (OpenableColumns.DISPLAY_NAME.equals(column)) {
-                row.add(FILE_NAME);
+                row.add(uri.getLastPathSegment());
             } else if (OpenableColumns.SIZE.equals(column)) {
-                row.add(file().length());
+                try {
+                    row.add(file(uri).length());
+                } catch (FileNotFoundException e) {
+                    row.add(null);
+                }
             } else {
                 row.add(null);
             }

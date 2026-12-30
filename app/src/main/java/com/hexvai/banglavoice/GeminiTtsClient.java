@@ -38,8 +38,19 @@ final class GeminiTtsClient {
 
     /** Error with a message that is safe and clear to show the user. */
     static final class TtsException extends Exception {
+        /** True when other requests would fail the same way. */
+        final boolean fatal;
+        /** Seconds the server asked us to wait, or 0. */
+        final int retryAfterSeconds;
+
         TtsException(String userMessage) {
+            this(userMessage, false, 0);
+        }
+
+        TtsException(String userMessage, boolean fatal, int retryAfterSeconds) {
             super(userMessage);
+            this.fatal = fatal;
+            this.retryAfterSeconds = retryAfterSeconds;
         }
     }
 
@@ -76,7 +87,7 @@ final class GeminiTtsClient {
             return extractWav(response);
         } catch (UnknownHostException e) {
             throw new TtsException("No internet connection. "
-                    + "Check your connection and try again.");
+                    + "Check your connection and try again.", true, 0);
         } catch (SocketTimeoutException e) {
             throw new TtsException("The request timed out. "
                     + "Check your connection and try again.");
@@ -175,13 +186,19 @@ final class GeminiTtsClient {
         }
         String lower = message.toLowerCase();
         if (code == 429 || "RESOURCE_EXHAUSTED".equals(status)) {
+            int wait = 0;
+            java.util.regex.Matcher delay = java.util.regex.Pattern
+                    .compile("\"retryDelay\"\\s*:\\s*\"(\\d+)").matcher(response);
+            if (delay.find() && !response.contains("PerDay")) {
+                wait = Integer.parseInt(delay.group(1)) + 1;
+            }
             return new TtsException("Quota finished for this API key. "
-                    + "Wait a while, or use another key in Settings.");
+                    + "Wait a while, or use another key in Settings.", true, wait);
         }
         if (code == 401 || code == 403
                 || lower.contains("api key") || lower.contains("api_key")) {
             return new TtsException("Wrong API key. "
-                    + "Check the key in Settings and save it again.");
+                    + "Check the key in Settings and save it again.", true, 0);
         }
         if (code == 400) {
             return new TtsException("The request was rejected. "

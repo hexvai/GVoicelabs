@@ -11,7 +11,7 @@ android {
         minSdk = 24
         targetSdk = 37
         versionCode = (System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int
-        versionName = '1.0'
+        versionName = '2.0'
     }
 
     // The release key comes from GitHub Secrets; it is never in the repository.

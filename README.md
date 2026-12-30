@@ -33,3 +33,11 @@ ever be committed here. In the app, open **Settings** to paste, save
 or delete your own key. It is stored only on the device, encrypted
 with an Android Keystore AES-GCM key, shown masked, and excluded
 from backup.
+
+## Story mode
+
+Write one dialogue per line, for example `[Happy] স্ত্রী: এই শুনছো?`.
+Each dialogue is a separate TTS request, cached so a retry only asks
+for what is missing. Emotions are sent as `speech_metadata.style`.
+Pauses at the start or end of a line are real silence; inline sounds
+such as `<laugh>` are left to the model and are not guaranteed.
