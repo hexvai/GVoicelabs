@@ -1,0 +1,163 @@
+package com.hexvai.banglavoice;
+
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
+import android.text.InputType;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+/** Settings screen: theme and the Gemini API key. Home stays clean. */
+public class SettingsActivity extends ScreenActivity {
+
+    private ApiKeyStore apiKeyStore;
+    private TextView savedLabel;
+    private TextView message;
+    private EditText keyInput;
+    private Button deleteButton;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        apiKeyStore = new ApiKeyStore(this);
+        LinearLayout content = buildScreen("Settings");
+
+        content.addView(label("Theme", 13, colorMuted, true));
+        LinearLayout themeRow = new LinearLayout(this);
+        themeRow.setOrientation(LinearLayout.HORIZONTAL);
+        themeRow.setLayoutParams(topParams(8));
+        int mode = prefs.getInt("theme_mode", 0);
+        String[] labels = {"System", "Light", "Dark"};
+        for (int i = 0; i < labels.length; i++) {
+            int value = i;
+            Button button = rowButton(labels[i], i == 0, mode == value);
+            button.setOnClickListener(view -> {
+                if (prefs.getInt("theme_mode", 0) != value) {
+                    prefs.edit().putInt("theme_mode", value).apply();
+                    recreate();
+                }
+            });
+            themeRow.addView(button);
+        }
+        content.addView(themeRow);
+
+        content.addView(spacer(24));
+        content.addView(label("Gemini API key", 13, colorMuted, true));
+
+        LinearLayout card = card();
+        card.setLayoutParams(topParams(8));
+        savedLabel = label("", 14, colorMuted, false);
+        card.addView(savedLabel);
+
+        keyInput = new EditText(this);
+        keyInput.setHint("Paste your Gemini API key");
+        keyInput.setTextSize(15);
+        keyInput.setTextColor(colorText);
+        keyInput.setHintTextColor(colorMuted);
+        keyInput.setSingleLine(true);
+        keyInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        keyInput.setPadding(dp(14), dp(12), dp(14), dp(12));
+        keyInput.setBackground(rounded(colorBackground, colorBorder, 12));
+        keyInput.setContentDescription("Gemini API key input");
+        keyInput.setLayoutParams(topParams(12));
+        card.addView(keyInput);
+
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        buttons.setLayoutParams(topParams(12));
+        Button paste = rowButton("Paste", true, false);
+        Button save = rowButton("Save", false, true);
+        deleteButton = rowButton("Delete", false, false);
+        buttons.addView(paste);
+        buttons.addView(save);
+        buttons.addView(deleteButton);
+        card.addView(buttons);
+
+        message = label("", 13, colorMuted, false);
+        message.setLayoutParams(topParams(10));
+        card.addView(message);
+        content.addView(card);
+
+        TextView note = label(
+                "The key is encrypted with Android Keystore, kept in private "
+                        + "app storage and excluded from backup. No API key is "
+                        + "stored in the code or repository.",
+                12, colorMuted, false);
+        note.setLayoutParams(topParams(16));
+        content.addView(note);
+
+        content.addView(spacer(24));
+        content.addView(label("App updates", 13, colorMuted, true));
+        Button releases = accentButton("Open APK release page");
+        releases.setLayoutParams(topParams(8));
+        releases.setOnClickListener(view -> startActivity(new Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("https://github.com/hexvai/GVoicelabs/releases/latest"))));
+        content.addView(releases);
+        TextView releaseNote = label(
+                "The latest Bolo APK is published there. Download it from "
+                        + "that page and install it to update.",
+                12, colorMuted, false);
+        releaseNote.setLayoutParams(topParams(10));
+        content.addView(releaseNote);
+
+        paste.setOnClickListener(view -> pasteKey());
+        save.setOnClickListener(view -> saveKey());
+        deleteButton.setOnClickListener(view -> {
+            apiKeyStore.delete();
+            keyInput.setText("");
+            message.setText("API key deleted from this device.");
+            refresh();
+        });
+        refresh();
+    }
+
+    private void refresh() {
+        String key = apiKeyStore.load();
+        savedLabel.setText(key == null
+                ? "No API key saved yet."
+                : "Saved key: " + ApiKeyStore.mask(key));
+        deleteButton.setEnabled(key != null);
+    }
+
+    private void pasteKey() {
+        ClipboardManager clipboard = (ClipboardManager)
+                getSystemService(Context.CLIPBOARD_SERVICE);
+        ClipData clip = clipboard == null ? null : clipboard.getPrimaryClip();
+        if (clip != null && clip.getItemCount() > 0
+                && clip.getItemAt(0).getText() != null) {
+            keyInput.setText(clip.getItemAt(0).getText().toString().trim());
+            keyInput.setSelection(keyInput.getText().length());
+            message.setText("Pasted. Tap Save to store it encrypted.");
+        } else {
+            message.setText("Clipboard is empty. Copy your key first.");
+        }
+    }
+
+    private void saveKey() {
+        String key = keyInput.getText().toString().trim();
+        if (key.isEmpty()) {
+            message.setText("Paste your API key first.");
+            return;
+        }
+        if (key.contains(" ") || key.contains("\n") || key.contains("\t")) {
+            message.setText("That does not look like an API key (it contains spaces).");
+            return;
+        }
+        try {
+            apiKeyStore.save(key);
+            keyInput.setText("");
+            message.setText("Saved. It is encrypted with Android Keystore "
+                    + "and excluded from backup.");
+            refresh();
+        } catch (Exception e) {
+            message.setText("Could not save the key on this device. Please try again.");
+        }
+    }
+}

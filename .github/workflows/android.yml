@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: android-${{ github.ref }}
@@ -63,3 +63,21 @@ jobs:
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30
+
+      # Publish the APK on the GitHub Releases page so it can be
+      # downloaded from there without opening the Actions artifact.
+      - name: Publish APK to Releases page
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v2.0-build${GITHUB_RUN_NUMBER}"
+          APK="Bolo-${TAG}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$APK"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" --clobber
+          else
+            gh release create "$TAG" "$APK" \
+              --title "Bolo ${TAG}" \
+              --notes "Download ${APK} below and install it on your Android phone. Built from commit ${GITHUB_SHA}."
+          fi
+          echo "Release page: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"

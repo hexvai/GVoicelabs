@@ -1,8 +1,6 @@
 package com.hexvai.banglavoice;
 
 import android.app.Activity;
-import java.util.Date;
-import java.text.SimpleDateFormat;
 import java.io.OutputStream;
 import java.io.InputStream;
 import java.io.IOException;
@@ -15,8 +13,6 @@ import android.content.Intent;
 import android.Manifest;
 import android.app.AlertDialog;
 import android.content.ClipData;
-import android.content.ClipboardManager;
-import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Color;
@@ -46,13 +42,9 @@ import java.io.FileOutputStream;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.List;
-import java.util.Collections;
-import java.util.Arrays;
 import java.util.ArrayList;
 import java.nio.charset.StandardCharsets;
 import java.net.HttpURLConnection;
-import java.io.InputStreamReader;
-import java.io.BufferedReader;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -112,7 +104,6 @@ public class MainActivity extends Activity {
     private EditText input;
     private TextView characterCount;
     private TextView status;
-    private TextView apiKeyStatus;
     private ApiKeyStore apiKeyStore;
     private Button generateButton;
     private ProgressBar progress;
@@ -265,26 +256,30 @@ public class MainActivity extends Activity {
             return insets;
         });
 
+        // Clean home: title + History/Settings entries only. Theme and the
+        // API key live on the Settings screen, past voices on History.
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = makeText("Bolo", 28, colorText, true);
-        content.addView(title);
+        title.setLayoutParams(new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        header.addView(title);
+        Button history = makeHeaderButton("History", false);
+        history.setOnClickListener(view ->
+                startActivity(new Intent(this, HistoryActivity.class)));
+        header.addView(history);
+        Button settings = makeHeaderButton("Settings", true);
+        settings.setOnClickListener(view ->
+                startActivity(new Intent(this, SettingsActivity.class)));
+        header.addView(settings);
+        content.addView(header);
 
         TextView subtitle = makeText("বাংলা টেক্সট-টু-স্পিচ", 15, colorMuted, false);
         LinearLayout.LayoutParams subtitleParams = wrapParams();
         subtitleParams.topMargin = dp(4);
         subtitle.setLayoutParams(subtitleParams);
         content.addView(subtitle);
-
-        content.addView(makeSpacer(20));
-        content.addView(buildSettingsRow());
-
-        Button story = makeOutlineButton("Story mode (multiple characters)");
-        story.setOnClickListener(view ->
-                startActivity(new Intent(this, StoryActivity.class)));
-        content.addView(story);
-
-        content.addView(makeSpacer(24));
-        content.addView(makeLabel("Theme"));
-        content.addView(buildThemeRow());
 
         content.addView(makeSpacer(24));
         content.addView(makeLabel("Text"));
@@ -397,18 +392,10 @@ public class MainActivity extends Activity {
         status.setLayoutParams(statusParams);
         content.addView(status);
 
-        Button history = makeOutlineButton("History");
-        history.setOnClickListener(view -> showHistory());
-        content.addView(history);
-
-        TextView footer = makeText(
-                "No API key is stored in the code or repository.",
-                12, colorMuted, false);
-        footer.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams footerParams = wrapParams();
-        footerParams.topMargin = dp(28);
-        footer.setLayoutParams(footerParams);
-        content.addView(footer);
+        Button story = makeOutlineButton("Story mode (multiple characters)");
+        story.setOnClickListener(view ->
+                startActivity(new Intent(this, StoryActivity.class)));
+        content.addView(story);
 
         scroll.addView(content, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -417,51 +404,6 @@ public class MainActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
         return root;
-    }
-
-    private View buildThemeRow() {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        rowParams.topMargin = dp(8);
-        row.setLayoutParams(rowParams);
-
-        row.addView(makeThemeButton("System", THEME_SYSTEM, true));
-        row.addView(makeThemeButton("Light", THEME_LIGHT, false));
-        row.addView(makeThemeButton("Dark", THEME_DARK, false));
-        return row;
-    }
-
-    private Button makeThemeButton(String label, int mode, boolean first) {
-        Button button = new Button(this);
-        button.setText(label);
-        button.setAllCaps(false);
-        button.setTextSize(14);
-        button.setMinHeight(dp(48));
-        boolean selected = themeMode == mode;
-        button.setTextColor(selected ? Color.WHITE : colorText);
-        button.setBackground(rounded(
-                selected ? colorAccent : colorSurface,
-                selected ? colorAccent : colorBorder,
-                12));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                0, dp(48), 1f);
-        if (!first) {
-            params.leftMargin = dp(8);
-        }
-        button.setLayoutParams(params);
-        button.setOnClickListener(view -> {
-            if (themeMode != mode) {
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                        .edit()
-                        .putInt(KEY_THEME_MODE, mode)
-                        .apply();
-                recreate();
-            }
-        });
-        return button;
     }
 
     private void onGenerateClicked() {
@@ -473,7 +415,6 @@ public class MainActivity extends Activity {
         String apiKey = apiKeyStore.load();
         if (apiKey == null) {
             status.setText("Save your Gemini API key in Settings first.");
-            refreshApiKeyStatus();
             return;
         }
         String voice = VOICES[selected(KEY_VOICE, VOICES.length)];
@@ -591,61 +532,32 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void showHistory() {
-        String[] names = historyFolder().list((folder, name) -> name.endsWith(".wav"));
-        if (names == null || names.length == 0) {
-            status.setText("No history yet.");
-            return;
-        }
-        Arrays.sort(names, Collections.reverseOrder());
-        String[] labels = new String[names.length];
-        for (int i = 0; i < names.length; i++) {
-            String id = names[i].replace(".wav", "");
-            String text = "";
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(
-                    new FileInputStream(new File(historyFolder(), id + ".txt")),
-                    StandardCharsets.UTF_8))) {
-                String line = reader.readLine();
-                text = line == null ? "" : line;
-            } catch (IOException ignored) {
-                // The audio is still usable without its text.
-            }
-            if (text.length() > 40) {
-                text = text.substring(0, 40) + "…";
-            }
-            labels[i] = new SimpleDateFormat("dd MMM, HH:mm", Locale.US)
-                    .format(new Date(Long.parseLong(id))) + "\n" + text;
-        }
-        new AlertDialog.Builder(this, dialogTheme())
-                .setTitle("History")
-                .setItems(labels, (dialog, which) -> showHistoryItem(names[which], labels[which]))
-                .setNegativeButton("Close", null)
-                .show();
+    private Button makeHeaderButton(String label, boolean accent) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextSize(14);
+        button.setTextColor(accent ? Color.WHITE : colorText);
+        button.setMinHeight(dp(44));
+        button.setPadding(dp(14), 0, dp(14), 0);
+        button.setBackground(rounded(
+                accent ? colorAccent : colorSurface,
+                accent ? colorAccent : colorBorder, 12));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(44));
+        params.leftMargin = dp(8);
+        button.setLayoutParams(params);
+        return button;
     }
 
-    private void showHistoryItem(String name, String label) {
-        File audio = new File(historyFolder(), name);
-        new AlertDialog.Builder(this, dialogTheme())
-                .setMessage(label)
-                .setPositiveButton("Play", (dialog, which) -> replay(audio))
-                .setNegativeButton("Delete", (dialog, which) -> {
-                    audio.delete();
-                    new File(historyFolder(), name.replace(".wav", ".txt")).delete();
-                    showHistory();
-                })
-                .setNeutralButton("Cancel", null)
-                .show();
-    }
-
-    private void replay(File source) {
-        cancelJob();
-        setLoading(false);
-        stopPlayer();
-        try {
-            LongText.join(Collections.singletonList(source), audioFile());
-            loadAudio(true);
-        } catch (IOException e) {
-            status.setText("Could not open this recording.");
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // Theme may have changed on the Settings screen.
+        int mode = settingsPrefs.getInt(KEY_THEME_MODE, THEME_SYSTEM);
+        if (mode != themeMode) {
+            themeMode = mode;
+            recreate();
         }
     }
 
@@ -825,7 +737,7 @@ public class MainActivity extends Activity {
 
         LinearLayout row = new LinearLayout(this);
         playButton = makeDialogButton("Play", true);
-        Button save = makeDialogButton("Save", false);
+        Button save = makeDialogButton("Download", false);
         Button share = makeDialogButton("Share", false);
         for (Button button : new Button[] {playButton, save, share}) {
             button.setTextColor(colorText);
@@ -914,8 +826,8 @@ public class MainActivity extends Activity {
         executor.execute(() -> {
             String name = AudioSaver.save(this, audioFile());
             runOnUiThread(() -> status.setText(name != null
-                    ? "Saved to Music/BanglaVoice/" + name
-                    : "Could not save. Check free storage and try again."));
+                    ? "Downloaded to Music/BanglaVoice/" + name
+                    : "Could not download. Check free storage and try again."));
         });
     }
 
@@ -926,7 +838,7 @@ public class MainActivity extends Activity {
             if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
                 onSaveClicked();
             } else {
-                status.setText("Storage permission is needed to save.");
+                status.setText("Storage permission is needed to download.");
             }
         }
     }
@@ -963,150 +875,6 @@ public class MainActivity extends Activity {
         stopPlayer();
         executor.shutdownNow();
         super.onDestroy();
-    }
-
-    private View buildSettingsRow() {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(16), dp(12), dp(12), dp(12));
-        row.setBackground(rounded(colorSurface, colorBorder, 14));
-        row.setLayoutParams(wrapParams());
-
-        apiKeyStatus = makeText("", 14, colorMuted, false);
-        apiKeyStatus.setLayoutParams(new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        row.addView(apiKeyStatus);
-        refreshApiKeyStatus();
-
-        Button settings = new Button(this);
-        settings.setText("Settings");
-        settings.setAllCaps(false);
-        settings.setTextSize(14);
-        settings.setTextColor(Color.WHITE);
-        settings.setMinHeight(dp(44));
-        settings.setBackground(rounded(colorAccent, colorAccent, 12));
-        settings.setLayoutParams(new LinearLayout.LayoutParams(dp(104), dp(44)));
-        settings.setOnClickListener(view -> showSettingsDialog());
-        row.addView(settings);
-        return row;
-    }
-
-    private void refreshApiKeyStatus() {
-        if (apiKeyStatus == null) {
-            return;
-        }
-        String key = apiKeyStore.load();
-        apiKeyStatus.setText(key == null
-                ? "Gemini API key: not saved"
-                : "Gemini API key: " + ApiKeyStore.mask(key));
-    }
-
-    private void showSettingsDialog() {
-        int pad = dp(20);
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(pad, dp(8), pad, 0);
-
-        TextView saved = makeText("", 14, colorMuted, false);
-        layout.addView(saved);
-
-        EditText keyInput = new EditText(this);
-        keyInput.setHint("Paste your Gemini API key");
-        keyInput.setTextSize(15);
-        keyInput.setSingleLine(true);
-        keyInput.setInputType(InputType.TYPE_CLASS_TEXT
-                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        keyInput.setContentDescription("Gemini API key input");
-        LinearLayout.LayoutParams keyParams = wrapParams();
-        keyParams.topMargin = dp(12);
-        keyInput.setLayoutParams(keyParams);
-        layout.addView(keyInput);
-
-        TextView message = makeText("", 13, colorMuted, false);
-        LinearLayout.LayoutParams messageParams = wrapParams();
-        messageParams.topMargin = dp(8);
-        message.setLayoutParams(messageParams);
-        layout.addView(message);
-
-        keyInput.setTextColor(colorText);
-        keyInput.setHintTextColor(colorMuted);
-
-        AlertDialog dialog = new AlertDialog.Builder(this, dialogTheme())
-                .setTitle("Settings")
-                .setView(layout)
-                .create();
-
-        LinearLayout buttons = new LinearLayout(this);
-        buttons.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams buttonsParams = wrapParams();
-        buttonsParams.topMargin = dp(16);
-        buttons.setLayoutParams(buttonsParams);
-        layout.addView(buttons);
-
-        Button paste = makeDialogButton("Paste", true);
-        Button save = makeDialogButton("Save", false);
-        Button delete = makeDialogButton("Delete", false);
-        Button close = makeDialogButton("Close", false);
-        buttons.addView(paste);
-        buttons.addView(save);
-        buttons.addView(delete);
-        buttons.addView(close);
-
-        Runnable refresh = () -> {
-            String key = apiKeyStore.load();
-            saved.setText(key == null
-                    ? "No API key saved yet."
-                    : "Saved key: " + ApiKeyStore.mask(key));
-            delete.setEnabled(key != null);
-            refreshApiKeyStatus();
-        };
-        refresh.run();
-
-        paste.setOnClickListener(view -> {
-            ClipboardManager clipboard = (ClipboardManager)
-                    getSystemService(Context.CLIPBOARD_SERVICE);
-            ClipData clip = clipboard == null ? null : clipboard.getPrimaryClip();
-            if (clip != null && clip.getItemCount() > 0
-                    && clip.getItemAt(0).getText() != null) {
-                keyInput.setText(clip.getItemAt(0).getText().toString().trim());
-                keyInput.setSelection(keyInput.getText().length());
-                message.setText("Pasted. Tap Save to store it encrypted.");
-            } else {
-                message.setText("Clipboard is empty. Copy your key first.");
-            }
-        });
-
-        save.setOnClickListener(view -> {
-            String key = keyInput.getText().toString().trim();
-            if (key.isEmpty()) {
-                message.setText("Paste your API key first.");
-                return;
-            }
-            if (key.contains(" ") || key.contains("\n") || key.contains("\t")) {
-                message.setText("That does not look like an API key (it contains spaces).");
-                return;
-            }
-            try {
-                apiKeyStore.save(key);
-                keyInput.setText("");
-                message.setText("Saved. It is encrypted with Android Keystore "
-                        + "and excluded from backup.");
-                refresh.run();
-            } catch (Exception e) {
-                message.setText("Could not save the key on this device. Please try again.");
-            }
-        });
-
-        delete.setOnClickListener(view -> {
-            apiKeyStore.delete();
-            keyInput.setText("");
-            message.setText("API key deleted from this device.");
-            refresh.run();
-        });
-
-        close.setOnClickListener(view -> dialog.dismiss());
-        dialog.show();
     }
 
     private Button makeDialogButton(String label, boolean first) {
