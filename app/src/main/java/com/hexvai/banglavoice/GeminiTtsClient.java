@@ -19,7 +19,7 @@ import java.nio.charset.StandardCharsets;
  * Minimal Gemini text-to-speech client (framework classes only).
  *
  * Request shape follows the official speech-generation docs:
- * POST /v1beta/models/gemini-3.8-flash-tts:generateContent with the
+ * POST /v1beta/models/{model}:generateContent with the
  * key in the x-goog-api-key header, AUDIO response modality and
  * speechConfig.voiceConfig.voice. A unary request returns a complete
  * WAV file (24 kHz, mono, 16-bit PCM) as base64 in
@@ -30,10 +30,8 @@ import java.nio.charset.StandardCharsets;
  */
 final class GeminiTtsClient {
 
-    private static final String ENDPOINT =
-            "https://generativelanguage.googleapis.com/v1beta/models/"
-                    + "gemini-3.8-flash-tts:generateContent";
-    private static final String VOICE = "Kore";
+    private static final String BASE_URL =
+            "https://generativelanguage.googleapis.com/v1beta/models/";
     private static final int CONNECT_TIMEOUT_MS = 15_000;
     private static final int READ_TIMEOUT_MS = 120_000;
 
@@ -48,10 +46,11 @@ final class GeminiTtsClient {
     }
 
     /** Returns WAV bytes for the given Bangla text. Blocking: background thread only. */
-    static byte[] generateWav(String apiKey, String text) throws TtsException {
+    static byte[] generateWav(String apiKey, String text, String model,
+            String voice, String style) throws TtsException {
         HttpURLConnection connection = null;
         try {
-            connection = (HttpURLConnection) new URL(ENDPOINT).openConnection();
+            connection = (HttpURLConnection) new URL(BASE_URL + model + ":generateContent").openConnection();
             connection.setRequestMethod("POST");
             connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
             connection.setReadTimeout(READ_TIMEOUT_MS);
@@ -59,7 +58,7 @@ final class GeminiTtsClient {
             connection.setRequestProperty("Content-Type", "application/json");
             connection.setRequestProperty("x-goog-api-key", apiKey);
 
-            byte[] body = buildRequestBody(text).getBytes(StandardCharsets.UTF_8);
+            byte[] body = buildRequestBody(text, voice, style).getBytes(StandardCharsets.UTF_8);
             try (OutputStream out = connection.getOutputStream()) {
                 out.write(body);
             }
@@ -88,17 +87,22 @@ final class GeminiTtsClient {
         }
     }
 
-    private static String buildRequestBody(String text) throws TtsException {
+    private static String buildRequestBody(String text, String voice,
+            String style) throws TtsException {
         try {
             JSONObject part = new JSONObject();
             part.put("text", text);
+            // Delivery goes in metadata so it is never read aloud.
+            if (!style.isEmpty()) {
+                part.put("speech_metadata", new JSONObject().put("style", style));
+            }
 
             JSONObject content = new JSONObject();
             content.put("role", "user");
             content.put("parts", new JSONArray().put(part));
 
             JSONObject voiceConfig = new JSONObject();
-            voiceConfig.put("voice", VOICE);
+            voiceConfig.put("voice", voice);
             JSONObject speechConfig = new JSONObject();
             speechConfig.put("voiceConfig", voiceConfig);
 

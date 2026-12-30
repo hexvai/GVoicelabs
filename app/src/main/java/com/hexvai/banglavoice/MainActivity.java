@@ -53,6 +53,25 @@ public class MainActivity extends Activity {
 
     private static final int INPUT_VIEW_ID = 1001;
 
+    private static final String KEY_VOICE = "voice";
+    private static final String KEY_STYLE = "style";
+    private static final String KEY_CUSTOM_STYLE = "custom_style";
+    private static final String KEY_MODEL = "model";
+
+    private static final String[] VOICES = {
+            "Kore", "Puck", "Charon", "Fenrir",
+            "Sulafat", "Aoede", "Algenib", "Gacrux"};
+    private static final String[] STYLE_LABELS = {
+            "Normal", "Happy", "Sad", "Excited", "Whisper", "Storytelling", "Custom"};
+    private static final String[] STYLE_VALUES = {
+            "", "happy and cheerful", "sad and soft", "excited and energetic",
+            "whispering", "warm storytelling, expressive and unhurried", ""};
+    private static final String[] MODEL_LABELS = {
+            "Flash (best quality)", "Flash-Lite (faster)"};
+    private static final String[] MODELS = {
+            "gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"};
+
+    private SharedPreferences settingsPrefs;
     private int themeMode;
     private boolean dark;
 
@@ -78,6 +97,7 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
 
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        settingsPrefs = prefs;
         themeMode = prefs.getInt(KEY_THEME_MODE, THEME_SYSTEM);
         apiKeyStore = new ApiKeyStore(this);
         dark = resolveDarkMode();
@@ -261,6 +281,16 @@ public class MainActivity extends Activity {
             }
         });
 
+        content.addView(makeSpacer(16));
+        content.addView(makeLabel("Voice"));
+        content.addView(makePicker("Voice", VOICES, KEY_VOICE));
+        content.addView(makeSpacer(12));
+        content.addView(makeLabel("Style"));
+        content.addView(makePicker("Style", STYLE_LABELS, KEY_STYLE));
+        content.addView(makeSpacer(12));
+        content.addView(makeLabel("Model"));
+        content.addView(makePicker("Model", MODEL_LABELS, KEY_MODEL));
+
         Button generate = new Button(this);
         generateButton = generate;
         generate.setText("Generate voice");
@@ -369,12 +399,19 @@ public class MainActivity extends Activity {
             refreshApiKeyStatus();
             return;
         }
+        String voice = VOICES[selected(KEY_VOICE, VOICES.length)];
+        String model = MODELS[selected(KEY_MODEL, MODELS.length)];
+        int styleIndex = selected(KEY_STYLE, STYLE_LABELS.length);
+        String style = styleIndex == STYLE_LABELS.length - 1
+                ? settingsPrefs.getString(KEY_CUSTOM_STYLE, "")
+                : STYLE_VALUES[styleIndex];
         stopPlayer();
         setLoading(true);
         status.setText("Generating voice…");
         executor.execute(() -> {
             try {
-                byte[] wav = GeminiTtsClient.generateWav(apiKey, text);
+                byte[] wav = GeminiTtsClient.generateWav(apiKey, text,
+                        model, voice, style);
                 File file = new File(getCacheDir(), "bolo_voice.wav");
                 try (FileOutputStream out = new FileOutputStream(file)) {
                     out.write(wav);
@@ -395,6 +432,63 @@ public class MainActivity extends Activity {
                 });
             }
         });
+    }
+
+    private int selected(String key, int length) {
+        int index = settingsPrefs.getInt(key, 0);
+        return index >= 0 && index < length ? index : 0;
+    }
+
+    private Button makePicker(String title, String[] options, String key) {
+        Button button = new Button(this);
+        button.setAllCaps(false);
+        button.setTextSize(15);
+        button.setTextColor(colorText);
+        button.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        button.setPadding(dp(16), 0, dp(16), 0);
+        button.setBackground(rounded(colorSurface, colorBorder, 12));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
+        params.topMargin = dp(8);
+        button.setLayoutParams(params);
+        showChoice(button, options, key);
+        button.setOnClickListener(view -> new AlertDialog.Builder(this, dialogTheme())
+                .setTitle(title)
+                .setSingleChoiceItems(options, selected(key, options.length),
+                        (dialog, which) -> {
+                            settingsPrefs.edit().putInt(key, which).apply();
+                            showChoice(button, options, key);
+                            dialog.dismiss();
+                            if (KEY_STYLE.equals(key) && which == options.length - 1) {
+                                showCustomStyleDialog();
+                            }
+                        })
+                .show());
+        return button;
+    }
+
+    private void showChoice(Button button, String[] options, String key) {
+        button.setText(options[selected(key, options.length)] + "  ▾");
+    }
+
+    private int dialogTheme() {
+        return dark ? android.R.style.Theme_Material_Dialog_Alert
+                : android.R.style.Theme_Material_Light_Dialog_Alert;
+    }
+
+    private void showCustomStyleDialog() {
+        AlertDialog.Builder builder = new AlertDialog.Builder(this, dialogTheme());
+        EditText field = new EditText(builder.getContext());
+        field.setHint("e.g. angry, speaking slowly");
+        field.setSingleLine(true);
+        field.setText(settingsPrefs.getString(KEY_CUSTOM_STYLE, ""));
+        builder.setTitle("Custom style (English works best)")
+                .setView(field)
+                .setPositiveButton("Save", (dialog, which) -> settingsPrefs.edit()
+                        .putString(KEY_CUSTOM_STYLE, field.getText().toString().trim())
+                        .apply())
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     private void setLoading(boolean loading) {
