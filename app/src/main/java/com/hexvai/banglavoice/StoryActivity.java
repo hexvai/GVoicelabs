@@ -587,6 +587,18 @@ public class StoryActivity extends Activity {
 
     private void setBusy(boolean value) {
         busy = value;
+        if (value) {
+            if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(
+                    "android.permission.POST_NOTIFICATIONS")
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(
+                        new String[] {"android.permission.POST_NOTIFICATIONS"}, 2006);
+            }
+            GenerationService.start(this,
+                    "Generating story audio. You can leave the app.");
+        } else {
+            GenerationService.stop(this);
+        }
         generateButton.setEnabled(!value);
         cancelButton.setVisibility(value ? View.VISIBLE : View.GONE);
         progress.setVisibility(value ? View.VISIBLE : View.GONE);

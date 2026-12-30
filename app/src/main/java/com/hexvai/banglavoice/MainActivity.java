@@ -1044,6 +1044,18 @@ public class MainActivity extends Activity {
 
     private void setLoading(boolean value) {
         loading = value;
+        if (value) {
+            if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(
+                    "android.permission.POST_NOTIFICATIONS")
+                    != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(
+                        new String[] {"android.permission.POST_NOTIFICATIONS"}, 2005);
+            }
+            GenerationService.start(this,
+                    "Generating voice. You can leave the app.");
+        } else {
+            GenerationService.stop(this);
+        }
         progress.setVisibility(loading ? View.VISIBLE : View.GONE);
         cancelButton.setVisibility(loading ? View.VISIBLE : View.GONE);
         generateButton.setEnabled(!loading);
