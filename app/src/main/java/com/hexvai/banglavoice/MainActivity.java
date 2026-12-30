@@ -489,9 +489,11 @@ public class MainActivity extends Activity {
         int current = job;
         setLoading(true);
         status.setText("Generating voice…");
-        List<String> parts = LongText.split(text);
+        // Pronunciation dictionary changes only what is sent to Gemini.
+        String spoken = Pronunciation.apply(this, text);
+        List<String> parts = LongText.split(spoken);
         // Same text and settings give the same names, so finished parts are reused.
-        String key = Integer.toHexString((model + voice + style + text).hashCode());
+        String key = Integer.toHexString((model + voice + style + spoken).hashCode());
         executor.execute(() -> generate(current, key, parts, apiKey, model, voice, style, text));
     }
 

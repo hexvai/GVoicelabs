@@ -357,6 +357,20 @@ public class StoryActivity extends Activity {
         return MODELS[index >= 0 && index < MODELS.length ? index : 0];
     }
 
+    /** Line with pronunciation-dictionary readings, for cache and generation. */
+    private StoryParser.Line spokenCopy(StoryParser.Line line) {
+        StoryParser.Line spoken = new StoryParser.Line();
+        spoken.sourceLine = line.sourceLine;
+        spoken.speaker = line.speaker;
+        spoken.emotion = line.emotion;
+        spoken.text = Pronunciation.apply(this, line.text);
+        spoken.written = line.written;
+        spoken.pauseBeforeMs = line.pauseBeforeMs;
+        spoken.pauseAfterMs = line.pauseAfterMs;
+        spoken.unknownTag = line.unknownTag;
+        return spoken;
+    }
+
     private String voiceOf(StoryParser.Line line) {
         String[] entry = castMap.get(line.speaker);
         return entry == null ? "Kore" : entry[1];
@@ -368,7 +382,7 @@ public class StoryActivity extends Activity {
             StoryParser.Line line = lines.get(i);
             String state = failures.containsKey(i) ? "✕ " + failures.get(i)
                     : line.text.isEmpty() ? "Pause"
-                    : audio.isCached(line, model(), voiceOf(line)) ? "✓ Ready" : "Not generated";
+                    : audio.isCached(spokenCopy(line), model(), voiceOf(line)) ? "✓ Ready" : "Not generated";
             String head = (starts != null ? format(starts[i]) + "  " : (i + 1) + ". ")
                     + line.speaker + " · " + line.emotion + " · " + voiceOf(line);
             if (line.unknownTag != null) {
@@ -394,14 +408,14 @@ public class StoryActivity extends Activity {
                         togglePlay();
                     }
                 } else if (!line.text.isEmpty()
-                        && audio.isCached(line, model(), voiceOf(line))) {
+                        && audio.isCached(spokenCopy(line), model(), voiceOf(line))) {
                     playDialogue(line);
                 } else {
                     status.setText("Generate this dialogue first.");
                 }
             } else if (which == 1) {
                 if (!busy && !line.text.isEmpty()) {
-                    audio.forget(line, model(), voiceOf(line));
+                    audio.forget(spokenCopy(line), model(), voiceOf(line));
                     generate(index);
                 }
             } else {
@@ -462,7 +476,10 @@ public class StoryActivity extends Activity {
         String model = model();
         int gapIndex = prefs.getInt("story_gap", 2);
         int gap = GAPS[gapIndex >= 0 && gapIndex < GAPS.length ? gapIndex : 2];
-        List<StoryParser.Line> story = new ArrayList<>(lines);
+        List<StoryParser.Line> story = new ArrayList<>();
+        for (StoryParser.Line line : lines) {
+            story.add(spokenCopy(line));
+        }
         List<String> voices = new ArrayList<>();
         for (StoryParser.Line line : story) {
             voices.add(voiceOf(line));
@@ -618,7 +635,7 @@ public class StoryActivity extends Activity {
     private void playDialogue(StoryParser.Line line) {
         File file = new File(getCacheDir(), "dialogue_play.wav");
         List<StoryParser.Line> one = new ArrayList<>();
-        one.add(line);
+        one.add(spokenCopy(line));
         List<String> voice = new ArrayList<>();
         voice.add(voiceOf(line));
         String model = model();

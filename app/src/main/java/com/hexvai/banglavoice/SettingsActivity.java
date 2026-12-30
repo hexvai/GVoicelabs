@@ -21,6 +21,7 @@ public class SettingsActivity extends ScreenActivity {
     private TextView message;
     private EditText keyInput;
     private Button deleteButton;
+    private LinearLayout dictionaryList;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -94,6 +95,25 @@ public class SettingsActivity extends ScreenActivity {
         content.addView(note);
 
         content.addView(spacer(24));
+        content.addView(label("Pronunciation dictionary", 13, colorMuted, true));
+        TextView dictNote = label(
+                "Words the voice says wrong: add the word and how it should "
+                        + "be read, e.g. Hexvai \u2192 \u09b9\u09c7\u0995\u09cd\u09b8\u09ad\u09be\u0987. "
+                        + "Used on Home and in Story mode; your written text "
+                        + "stays unchanged.",
+                12, colorMuted, false);
+        dictNote.setLayoutParams(topParams(8));
+        content.addView(dictNote);
+        dictionaryList = new LinearLayout(this);
+        dictionaryList.setOrientation(LinearLayout.VERTICAL);
+        content.addView(dictionaryList);
+        Button addWord = outlineButton("Add word");
+        addWord.setLayoutParams(topParams(8));
+        addWord.setOnClickListener(view -> editWord(null));
+        content.addView(addWord);
+        showDictionary();
+
+        content.addView(spacer(24));
         content.addView(label("App updates", 13, colorMuted, true));
         Button releases = outlineButton("Open APK release page");
         releases.setLayoutParams(topParams(8));
@@ -123,6 +143,70 @@ public class SettingsActivity extends ScreenActivity {
                 .setNegativeButton("Cancel", null)
                 .show());
         refresh();
+    }
+
+    private void showDictionary() {
+        dictionaryList.removeAllViews();
+        java.util.TreeMap<String, String> entries = Pronunciation.load(this);
+        if (entries.isEmpty()) {
+            TextView empty = label("No words yet.", 13, colorMuted, false);
+            empty.setLayoutParams(topParams(8));
+            dictionaryList.addView(empty);
+            return;
+        }
+        for (java.util.Map.Entry<String, String> entry : entries.entrySet()) {
+            Button row = outlineButton(entry.getKey() + "  \u2192  " + entry.getValue());
+            row.setLayoutParams(topParams(8));
+            row.setContentDescription("Edit pronunciation of " + entry.getKey());
+            row.setOnClickListener(view -> editWord(entry.getKey()));
+            dictionaryList.addView(row);
+        }
+    }
+
+    /** Adds a word, or edits/deletes the tapped one. */
+    private void editWord(String existing) {
+        java.util.TreeMap<String, String> entries = Pronunciation.load(this);
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(20);
+        form.setPadding(pad, dp(8), pad, 0);
+        EditText word = new EditText(this);
+        word.setHint("Word, e.g. Hexvai");
+        word.setSingleLine(true);
+        EditText reading = new EditText(this);
+        reading.setHint("Read as, e.g. \u09b9\u09c7\u0995\u09cd\u09b8\u09ad\u09be\u0987");
+        reading.setSingleLine(true);
+        if (existing != null) {
+            word.setText(existing);
+            reading.setText(entries.get(existing));
+        }
+        form.addView(word);
+        form.addView(reading);
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle(existing == null ? "Add word" : "Edit word")
+                .setView(form)
+                .setPositiveButton("Save", (dialog, which) -> {
+                    String key = word.getText().toString().trim();
+                    String value = reading.getText().toString().trim();
+                    if (key.isEmpty() || value.isEmpty()) {
+                        return;
+                    }
+                    if (existing != null) {
+                        entries.remove(existing);
+                    }
+                    entries.put(key, value);
+                    Pronunciation.save(this, entries);
+                    showDictionary();
+                })
+                .setNegativeButton("Cancel", null);
+        if (existing != null) {
+            builder.setNeutralButton("Delete", (dialog, which) -> {
+                entries.remove(existing);
+                Pronunciation.save(this, entries);
+                showDictionary();
+            });
+        }
+        builder.show();
     }
 
     private void refresh() {
