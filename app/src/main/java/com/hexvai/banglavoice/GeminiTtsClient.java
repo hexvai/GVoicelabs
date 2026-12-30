@@ -5,7 +5,9 @@ import android.util.Base64;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
+import java.io.InputStreamReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -139,6 +141,146 @@ final class GeminiTtsClient {
                 connection.disconnect();
             }
         }
+    }
+
+    /** Receives raw PCM chunks (24 kHz, mono, 16-bit) as they arrive. */
+    interface ChunkSink {
+        void onChunk(byte[] pcm);
+    }
+
+    /**
+     * Streaming generation: streamGenerateContent with alt=sse returns
+     * headerless PCM chunks in inlineData as the model synthesizes, so
+     * playback can start before the whole clip exists. Returns total
+     * PCM bytes received. A quota error before any audio is waited out
+     * and retried like the unary path; a failure mid-stream is thrown
+     * (retrying would repeat audio already heard).
+     */
+    static long streamPcmRetrying(String apiKey, String text, String model,
+            String voice, String style,
+            AtomicReference<HttpURLConnection> active, RetryJob job,
+            ChunkSink sink) throws TtsException {
+        for (int attempt = 0; ; attempt++) {
+            long[] received = {0};
+            try {
+                return streamPcm(apiKey, text, model, voice, style, active, pcm -> {
+                    received[0] += pcm.length;
+                    sink.onChunk(pcm);
+                });
+            } catch (TtsException e) {
+                if (received[0] > 0 || attempt >= 2 || e.retryAfterSeconds <= 0
+                        || e.retryAfterSeconds > 90 || job.cancelled()) {
+                    throw e;
+                }
+                for (int left = e.retryAfterSeconds; left > 0; left--) {
+                    if (job.cancelled()) {
+                        throw e;
+                    }
+                    job.waiting(left);
+                    try {
+                        Thread.sleep(1000);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw e;
+                    }
+                }
+            }
+        }
+    }
+
+    private static long streamPcm(String apiKey, String text, String model,
+            String voice, String style,
+            AtomicReference<HttpURLConnection> active,
+            ChunkSink sink) throws TtsException {
+        HttpURLConnection connection = null;
+        long total = 0;
+        try {
+            connection = (HttpURLConnection) new URL(BASE_URL + model
+                    + ":streamGenerateContent?alt=sse").openConnection();
+            active.set(connection);
+            connection.setRequestMethod("POST");
+            connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            connection.setReadTimeout(READ_TIMEOUT_MS);
+            connection.setDoOutput(true);
+            connection.setRequestProperty("Content-Type", "application/json");
+            connection.setRequestProperty("x-goog-api-key", apiKey);
+            byte[] body = buildRequestBody(text, voice, style)
+                    .getBytes(StandardCharsets.UTF_8);
+            try (OutputStream out = connection.getOutputStream()) {
+                out.write(body);
+            }
+            int code = connection.getResponseCode();
+            if (code < 200 || code >= 300) {
+                throw mapHttpError(code, readFully(connection.getErrorStream()));
+            }
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                    connection.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (!line.startsWith("data:")) {
+                        continue;
+                    }
+                    String json = line.substring(5).trim();
+                    if (json.isEmpty() || json.equals("[DONE]")) {
+                        continue;
+                    }
+                    for (byte[] pcm : extractPcmChunks(json)) {
+                        total += pcm.length;
+                        sink.onChunk(pcm);
+                    }
+                }
+            }
+            if (total == 0) {
+                throw new TtsException("No voice was returned. "
+                        + "Try a shorter text, or try again.");
+            }
+            return total;
+        } catch (UnknownHostException e) {
+            throw new TtsException("No internet connection. "
+                    + "Check your connection and try again.", true, 0);
+        } catch (SocketTimeoutException e) {
+            throw new TtsException("The request timed out. "
+                    + "Check your connection and try again.");
+        } catch (IOException e) {
+            throw new TtsException("No internet connection, or the network "
+                    + "failed. Check your connection and try again.");
+        } finally {
+            if (connection != null) {
+                connection.disconnect();
+            }
+        }
+    }
+
+    private static java.util.List<byte[]> extractPcmChunks(String response) {
+        java.util.List<byte[]> chunks = new java.util.ArrayList<>();
+        try {
+            JSONArray candidates = new JSONObject(response).optJSONArray("candidates");
+            if (candidates != null) {
+                for (int i = 0; i < candidates.length(); i++) {
+                    JSONObject candidate = candidates.optJSONObject(i);
+                    JSONObject content = candidate == null
+                            ? null : candidate.optJSONObject("content");
+                    JSONArray parts = content == null
+                            ? null : content.optJSONArray("parts");
+                    if (parts == null) {
+                        continue;
+                    }
+                    for (int j = 0; j < parts.length(); j++) {
+                        JSONObject part = parts.optJSONObject(j);
+                        JSONObject inlineData = part == null
+                                ? null : part.optJSONObject("inlineData");
+                        String data = inlineData == null
+                                ? null : inlineData.optString("data", null);
+                        if (data != null && !data.isEmpty()) {
+                            chunks.add(Base64.decode(data, Base64.DEFAULT));
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // A keep-alive or partial event carries no audio.
+        }
+        return chunks;
     }
 
     private static String buildRequestBody(String text, String voice,

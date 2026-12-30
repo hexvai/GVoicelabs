@@ -136,6 +136,8 @@ public class MainActivity extends Activity {
     private boolean loading;
     private StoryAudio storyAudio;
     private MediaPlayer previewPlayer;
+    private PcmPlayer pcmPlayer;
+    private boolean streamedAudio;
     private FrameLayout.LayoutParams contentParams;
     private volatile int job;
     private final AtomicReference<HttpURLConnection> activeRequest = new AtomicReference<>();
@@ -484,6 +486,7 @@ public class MainActivity extends Activity {
                 : STYLE_VALUES[styleIndex];
         stopPlayer();
         stopPreview();
+        stopStreamed();
         playerPanel.setVisibility(View.GONE);
         cancelJob();
         int current = job;
@@ -517,37 +520,70 @@ public class MainActivity extends Activity {
                             status.setText(progressText);
                         }
                     });
-                    // Same quota wait-and-retry Story mode uses.
-                    byte[] wav = GeminiTtsClient.generateWavRetrying(
-                            apiKey, part, model, voice, style, activeRequest,
-                            new GeminiTtsClient.RetryJob() {
-                                @Override
-                                public boolean cancelled() {
-                                    return current != job;
-                                }
+                    // Stream PCM and play it as it arrives; the same
+                    // quota wait-and-retry Story mode uses applies
+                    // before any audio has been heard.
+                    GeminiTtsClient.RetryJob control = new GeminiTtsClient.RetryJob() {
+                        @Override
+                        public boolean cancelled() {
+                            return current != job;
+                        }
 
-                                @Override
-                                public void waiting(int left) {
-                                    runOnUiThread(() -> {
-                                        if (current == job) {
-                                            status.setText("Rate limit. Retrying in "
-                                                    + left + " s\u2026");
-                                        }
-                                    });
+                        @Override
+                        public void waiting(int left) {
+                            runOnUiThread(() -> {
+                                if (current == job) {
+                                    status.setText("Rate limit. Retrying in "
+                                            + left + " s\u2026");
                                 }
                             });
+                        }
+                    };
+                    File raw = new File(folder, "temp.pcm");
+                    long[] heard = {0};
+                    try (java.io.BufferedOutputStream out =
+                            new java.io.BufferedOutputStream(
+                                    new FileOutputStream(raw))) {
+                        try {
+                            GeminiTtsClient.streamPcmRetrying(apiKey, part, model,
+                                    voice, style, activeRequest, control, pcm -> {
+                                        try {
+                                            out.write(pcm);
+                                        } catch (IOException ignored) {
+                                        }
+                                        heard[0] += pcm.length;
+                                        playStreamed(pcm);
+                                    });
+                        } catch (GeminiTtsClient.TtsException e) {
+                            if (heard[0] > 0 || e.fatal || current != job) {
+                                throw e;
+                            }
+                            // Streaming unavailable for this request:
+                            // fall back to the complete-WAV request.
+                            byte[] wav = GeminiTtsClient.generateWavRetrying(
+                                    apiKey, part, model, voice, style,
+                                    activeRequest, control);
+                            File temp = new File(folder, "temp");
+                            try (FileOutputStream wavOut =
+                                    new FileOutputStream(temp)) {
+                                wavOut.write(wav);
+                            }
+                            if (!temp.renameTo(file)) {
+                                throw new IOException("Could not store part");
+                            }
+                            heard[0] = -1;
+                        }
+                    }
+                    if (heard[0] > 0) {
+                        Wav.wrap(raw, file);
+                        playStreamed(new byte[300 * Wav.BYTES_PER_MS]);
+                    }
+                    raw.delete();
                     runOnUiThread(() -> {
                         if (current == job) {
                             status.setText(progressText);
                         }
                     });
-                    File temp = new File(folder, "temp");
-                    try (FileOutputStream out = new FileOutputStream(temp)) {
-                        out.write(wav);
-                    }
-                    if (!temp.renameTo(file)) {
-                        throw new IOException("Could not store part");
-                    }
                 }
                 files.add(file);
             }
@@ -561,16 +597,20 @@ public class MainActivity extends Activity {
             for (File file : files) {
                 file.delete();
             }
+            boolean streamed = streamedAudio;
+            finishStreamed();
             runOnUiThread(() -> {
                 if (current == job) {
                     setLoading(false);
-                    loadAudio(true);
+                    // Already heard it live; do not replay from the top.
+                    loadAudio(!streamed);
                     if (!kept) {
                         status.setText("Voice ready, but history could not be saved.");
                     }
                 }
             });
         } catch (Exception e) {
+            stopStreamed();
             String reason = e instanceof GeminiTtsClient.TtsException
                     ? e.getMessage() : "Could not create the audio.";
             String message = parts.size() > 1
@@ -586,9 +626,35 @@ public class MainActivity extends Activity {
         }
     }
 
+    private synchronized void playStreamed(byte[] pcm) {
+        if (pcmPlayer == null) {
+            pcmPlayer = new PcmPlayer();
+            pcmPlayer.start();
+            streamedAudio = true;
+            runOnUiThread(() -> status.setText("Playing as it generates\u2026"));
+        }
+        pcmPlayer.write(pcm);
+    }
+
+    private synchronized void finishStreamed() {
+        if (pcmPlayer != null) {
+            pcmPlayer.finish();
+            pcmPlayer = null;
+        }
+    }
+
+    private synchronized void stopStreamed() {
+        if (pcmPlayer != null) {
+            pcmPlayer.stop();
+            pcmPlayer = null;
+        }
+        streamedAudio = false;
+    }
+
     /** Stops the running job, if any. Finished parts stay for a retry. */
     private void cancelJob() {
         job++;
+        stopStreamed();
         if (storyAudio != null) {
             storyAudio.abort();
         }
