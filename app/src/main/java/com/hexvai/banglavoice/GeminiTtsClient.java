@@ -1,0 +1,209 @@
+package com.hexvai.banglavoice;
+
+import android.util.Base64;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
+import java.net.URL;
+import java.net.UnknownHostException;
+import java.nio.charset.StandardCharsets;
+
+/**
+ * Minimal Gemini text-to-speech client (framework classes only).
+ *
+ * Request shape follows the official speech-generation docs:
+ * POST /v1beta/models/gemini-3.8-flash-tts:generateContent with the
+ * key in the x-goog-api-key header, AUDIO response modality and
+ * speechConfig.voiceConfig.voice. A unary request returns a complete
+ * WAV file (24 kHz, mono, 16-bit PCM) as base64 in
+ * candidates[0].content.parts[].inlineData.data.
+ *
+ * Call {@link #generateWav} off the main thread. The API key is sent
+ * only in the header and is never logged or stored here.
+ */
+final class GeminiTtsClient {
+
+    private static final String ENDPOINT =
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+                    + "gemini-3.8-flash-tts:generateContent";
+    private static final String VOICE = "Kore";
+    private static final int CONNECT_TIMEOUT_MS = 15_000;
+    private static final int READ_TIMEOUT_MS = 120_000;
+
+    /** Error with a message that is safe and clear to show the user. */
+    static final class TtsException extends Exception {
+        TtsException(String userMessage) {
+            super(userMessage);
+        }
+    }
+
+    private GeminiTtsClient() {
+    }
+
+    /** Returns WAV bytes for the given Bangla text. Blocking: background thread only. */
+    static byte[] generateWav(String apiKey, String text) throws TtsException {
+        HttpURLConnection connection = null;
+        try {
+            connection = (HttpURLConnection) new URL(ENDPOINT).openConnection();
+            connection.setRequestMethod("POST");
+            connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            connection.setReadTimeout(READ_TIMEOUT_MS);
+            connection.setDoOutput(true);
+            connection.setRequestProperty("Content-Type", "application/json");
+            connection.setRequestProperty("x-goog-api-key", apiKey);
+
+            byte[] body = buildRequestBody(text).getBytes(StandardCharsets.UTF_8);
+            try (OutputStream out = connection.getOutputStream()) {
+                out.write(body);
+            }
+
+            int code = connection.getResponseCode();
+            String response = readFully(code >= 200 && code < 300
+                    ? connection.getInputStream()
+                    : connection.getErrorStream());
+            if (code < 200 || code >= 300) {
+                throw mapHttpError(code, response);
+            }
+            return extractWav(response);
+        } catch (UnknownHostException e) {
+            throw new TtsException("No internet connection. "
+                    + "Check your connection and try again.");
+        } catch (SocketTimeoutException e) {
+            throw new TtsException("The request timed out. "
+                    + "Check your connection and try again.");
+        } catch (IOException e) {
+            throw new TtsException("No internet connection, or the network "
+                    + "failed. Check your connection and try again.");
+        } finally {
+            if (connection != null) {
+                connection.disconnect();
+            }
+        }
+    }
+
+    private static String buildRequestBody(String text) throws TtsException {
+        try {
+            JSONObject part = new JSONObject();
+            part.put("text", text);
+
+            JSONObject content = new JSONObject();
+            content.put("role", "user");
+            content.put("parts", new JSONArray().put(part));
+
+            JSONObject voiceConfig = new JSONObject();
+            voiceConfig.put("voice", VOICE);
+            JSONObject speechConfig = new JSONObject();
+            speechConfig.put("voiceConfig", voiceConfig);
+
+            JSONObject generationConfig = new JSONObject();
+            generationConfig.put("responseModalities",
+                    new JSONArray().put("AUDIO"));
+            generationConfig.put("speechConfig", speechConfig);
+
+            JSONObject root = new JSONObject();
+            root.put("contents", new JSONArray().put(content));
+            root.put("generationConfig", generationConfig);
+            return root.toString();
+        } catch (Exception e) {
+            throw new TtsException("Could not prepare the request. Please try again.");
+        }
+    }
+
+    private static byte[] extractWav(String response) throws TtsException {
+        try {
+            JSONArray candidates = new JSONObject(response)
+                    .optJSONArray("candidates");
+            if (candidates != null) {
+                for (int i = 0; i < candidates.length(); i++) {
+                    JSONObject content = candidates.optJSONObject(i) == null
+                            ? null
+                            : candidates.optJSONObject(i).optJSONObject("content");
+                    JSONArray parts = content == null
+                            ? null
+                            : content.optJSONArray("parts");
+                    if (parts == null) {
+                        continue;
+                    }
+                    for (int j = 0; j < parts.length(); j++) {
+                        JSONObject part = parts.optJSONObject(j);
+                        JSONObject inlineData = part == null
+                                ? null
+                                : part.optJSONObject("inlineData");
+                        String data = inlineData == null
+                                ? null
+                                : inlineData.optString("data", null);
+                        if (data != null && !data.isEmpty()) {
+                            return Base64.decode(data, Base64.DEFAULT);
+                        }
+                    }
+                }
+            }
+        } catch (IllegalArgumentException e) {
+            throw new TtsException("The voice data was damaged. Please try again.");
+        } catch (Exception e) {
+            // Fall through to the clear message below.
+        }
+        throw new TtsException("No voice was returned. "
+                + "Try a shorter text, or try again.");
+    }
+
+    private static TtsException mapHttpError(int code, String response) {
+        String status = "";
+        String message = "";
+        try {
+            JSONObject error = new JSONObject(response).optJSONObject("error");
+            if (error != null) {
+                status = error.optString("status", "");
+                message = error.optString("message", "");
+            }
+        } catch (Exception ignored) {
+            // Keep the code-based messages below.
+        }
+        String lower = message.toLowerCase();
+        if (code == 429 || "RESOURCE_EXHAUSTED".equals(status)) {
+            return new TtsException("Quota finished for this API key. "
+                    + "Wait a while, or use another key in Settings.");
+        }
+        if (code == 401 || code == 403
+                || lower.contains("api key") || lower.contains("api_key")) {
+            return new TtsException("Wrong API key. "
+                    + "Check the key in Settings and save it again.");
+        }
+        if (code == 400) {
+            return new TtsException("The request was rejected. "
+                    + "Try a shorter text." + detail(message));
+        }
+        if (code >= 500) {
+            return new TtsException("Gemini server is busy right now. "
+                    + "Please try again in a moment.");
+        }
+        return new TtsException("Voice generation failed (error " + code + ")."
+                + detail(message));
+    }
+
+    private static String detail(String message) {
+        return message == null || message.isEmpty() ? "" : " " + message;
+    }
+
+    private static String readFully(InputStream in) throws IOException {
+        if (in == null) {
+            return "";
+        }
+        try (InputStream stream = in;
+             ByteArrayOutputStream buffer = new ByteArrayOutputStream()) {
+            byte[] chunk = new byte[8192];
+            int read;
+            while ((read = stream.read(chunk)) != -1) {
+                buffer.write(chunk, 0, read);
+            }
+            return buffer.toString(StandardCharsets.UTF_8.name());
+        }
+    }
+}

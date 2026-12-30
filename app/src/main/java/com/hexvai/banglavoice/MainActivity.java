@@ -10,6 +10,7 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.MediaPlayer;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.Editable;
@@ -23,10 +24,15 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.io.File;
+import java.io.FileOutputStream;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Phase 1: native Java UI shell.
@@ -62,6 +68,10 @@ public class MainActivity extends Activity {
     private TextView status;
     private TextView apiKeyStatus;
     private ApiKeyStore apiKeyStore;
+    private Button generateButton;
+    private ProgressBar progress;
+    private MediaPlayer player;
+    private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -209,7 +219,7 @@ public class MainActivity extends Activity {
         input.setTextColor(colorText);
         input.setHintTextColor(colorMuted);
         input.setGravity(Gravity.TOP | Gravity.START);
-        input.setMinLines(6);
+        input.setMinLines(8);
         input.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_FLAG_MULTI_LINE
                 | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
@@ -252,6 +262,7 @@ public class MainActivity extends Activity {
         });
 
         Button generate = new Button(this);
+        generateButton = generate;
         generate.setText("Generate voice");
         generate.setAllCaps(false);
         generate.setTextSize(16);
@@ -262,17 +273,19 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
         generateParams.topMargin = dp(16);
         generate.setLayoutParams(generateParams);
-        generate.setOnClickListener(view -> {
-            if (input.getText().toString().trim().isEmpty()) {
-                status.setText("আগে কিছু বাংলা লিখুন।");
-            } else if (!apiKeyStore.hasKey()) {
-                status.setText("Save your Gemini API key in Settings first.");
-            } else {
-                status.setText("API key is saved. "
-                        + "Voice generation will be added in the next phase.");
-            }
-        });
+        generate.setOnClickListener(view -> onGenerateClicked());
         content.addView(generate);
+
+        progress = new ProgressBar(this);
+        progress.setIndeterminate(true);
+        progress.setVisibility(View.GONE);
+        LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        progressParams.gravity = Gravity.CENTER_HORIZONTAL;
+        progressParams.topMargin = dp(16);
+        progress.setLayoutParams(progressParams);
+        content.addView(progress);
 
         status = makeText("", 14, colorMuted, false);
         status.setGravity(Gravity.CENTER);
@@ -342,6 +355,96 @@ public class MainActivity extends Activity {
             }
         });
         return button;
+    }
+
+    private void onGenerateClicked() {
+        String text = input.getText().toString().trim();
+        if (text.isEmpty()) {
+            status.setText("আগে কিছু বাংলা লিখুন।");
+            return;
+        }
+        String apiKey = apiKeyStore.load();
+        if (apiKey == null) {
+            status.setText("Save your Gemini API key in Settings first.");
+            refreshApiKeyStatus();
+            return;
+        }
+        stopPlayer();
+        setLoading(true);
+        status.setText("Generating voice…");
+        executor.execute(() -> {
+            try {
+                byte[] wav = GeminiTtsClient.generateWav(apiKey, text);
+                File file = new File(getCacheDir(), "bolo_voice.wav");
+                try (FileOutputStream out = new FileOutputStream(file)) {
+                    out.write(wav);
+                }
+                runOnUiThread(() -> {
+                    setLoading(false);
+                    playWav(file);
+                });
+            } catch (GeminiTtsClient.TtsException e) {
+                runOnUiThread(() -> {
+                    setLoading(false);
+                    status.setText(e.getMessage());
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    setLoading(false);
+                    status.setText("Could not play the voice. Please try again.");
+                });
+            }
+        });
+    }
+
+    private void setLoading(boolean loading) {
+        progress.setVisibility(loading ? View.VISIBLE : View.GONE);
+        generateButton.setEnabled(!loading);
+        generateButton.setText(loading ? "Generating…" : "Generate voice");
+    }
+
+    private void playWav(File file) {
+        stopPlayer();
+        player = new MediaPlayer();
+        try {
+            player.setDataSource(file.getAbsolutePath());
+            player.setOnPreparedListener(mp -> {
+                status.setText("Playing…");
+                mp.start();
+            });
+            player.setOnCompletionListener(mp -> {
+                status.setText("Done. Tap Generate voice to hear it again.");
+                stopPlayer();
+            });
+            player.setOnErrorListener((mp, what, extra) -> {
+                status.setText("Could not play the voice. Please try again.");
+                stopPlayer();
+                return true;
+            });
+            player.prepareAsync();
+        } catch (Exception e) {
+            status.setText("Could not play the voice. Please try again.");
+            stopPlayer();
+        }
+    }
+
+    private void stopPlayer() {
+        if (player != null) {
+            try {
+                player.stop();
+            } catch (IllegalStateException ignored) {
+                // Not playing; releasing below is enough.
+            }
+            player.release();
+            player = null;
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        stopPlayer();
+        executor.shutdownNow();
+        super.onDestroy();
     }
 
     private View buildSettingsRow() {
